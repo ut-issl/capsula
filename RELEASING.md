@@ -49,8 +49,11 @@ The workflow creates the tag on the dispatched commit when it creates the GitHub
 After the run succeeds, check that:
 
 - the GitHub Release has the expected title, body, and assets (five archives, `capsula-installer.sh`, `capsula-installer.ps1`, `sha256.sum`, `source.tar.gz`, and `dist-manifest.json`), and is marked as the latest release;
+
 - the new version is listed on crates.io for every published crate;
+
 - the `capsula-server` image is tagged with the new version on GHCR;
+
 - an installer works, for example:
 
   ```sh
