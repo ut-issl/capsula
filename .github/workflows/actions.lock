@@ -6,10 +6,10 @@ workflows:
     '.github/workflows/ci.yaml':
         - 'actions/checkout@v7.0.1'
         - 'codecov/codecov-action@v7.1.1'
-        - 'crate-ci/typos@v1.52.0'
-        - 'j178/prek-action@v3.1.0'
+        - 'crate-ci/typos@v1.52.2'
+        - 'j178/prek-action@v3.1.1'
         - 'swatinem/rust-cache@v2.9.3'
-        - 'taiki-e/install-action@v2.90.3'
+        - 'taiki-e/install-action@v2.90.8'
     '.github/workflows/docs.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/configure-pages@v6.0.0'
@@ -28,7 +28,7 @@ workflows:
         - 'docker/setup-qemu-action@v4.4.0'
     '.github/workflows/release-precondition.yaml':
         - 'actions/checkout@v7.0.1'
-        - 'hustcer/setup-nu@v3.29'
+        - 'hustcer/setup-nu@v3.30'
     '.github/workflows/release.yaml':
         - 'actions/attest@v4.2.2'
         - 'actions/checkout@v7.0.1'
@@ -97,9 +97,9 @@ dependencies:
         repo_id: 200299178
         uses:
             - 'actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd'
-    'crate-ci/typos@v1.52.0':
-        ref: 'v1.52.0'
-        commit: 'sha1-4c8b7f51ca60df14e3c5ca82770dfbbe6c3dae85'
+    'crate-ci/typos@v1.52.2':
+        ref: 'v1.52.2'
+        commit: 'sha1-276087d9a4f06398b3e04825487805e2d7375888'
         owner_id: 36412122
         repo_id: 181782286
     'docker/build-push-action@v7.4.0':
@@ -132,14 +132,14 @@ dependencies:
         commit: 'sha1-9b3254085494b55a0f7c4c2b3d2d52cc712ce370'
         owner_id: 9919
         repo_id: 259445878
-    'hustcer/setup-nu@v3.29':
-        ref: 'v3.29'
-        commit: 'sha1-eacad52a4634c4f8d17a94916f93be6856861b9c'
+    'hustcer/setup-nu@v3.30':
+        ref: 'v3.30'
+        commit: 'sha1-1b8faed9a8ff673c8ce0beae243e0b72d0787241'
         owner_id: 1161607
         repo_id: 486109928
-    'j178/prek-action@v3.1.0':
-        ref: 'v3.1.0'
-        commit: 'sha1-44924fe9ef4a6f88253c4b6b1bf11c689d3ce53d'
+    'j178/prek-action@v3.1.1':
+        ref: 'v3.1.1'
+        commit: 'sha1-7b101f8338a08d2bd6fdb3625e4e7692428763a3'
         owner_id: 10510431
         repo_id: 1052387486
     'rust-lang/crates-io-auth-action@v1.0.6':
@@ -152,9 +152,9 @@ dependencies:
         commit: 'sha1-d1527c8f67ef9af357290475d4af4b0fab8f12e0'
         owner_id: 580492
         repo_id: 298565987
-    'taiki-e/install-action@v2.90.3':
-        ref: 'v2.90.3'
-        commit: 'sha1-cfdb7ed4ccc7c7dce37759eae89dc5674b469b39'
+    'taiki-e/install-action@v2.90.8':
+        ref: 'v2.90.8'
+        commit: 'sha1-fe3acb53a98b62c772db35de75ce0e4595e7ca8c'
         owner_id: 43724913
         repo_id: 442947557
     'zizmorcore/zizmor-action@v0.8.1':
