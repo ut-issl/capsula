@@ -3,7 +3,7 @@
 #![cfg(test)]
 
 use bytes::Bytes;
-use capsula_server::storage::{Storage, StorageError};
+use capsula_server::storage::{ObjectKey, Storage, StorageError};
 use futures::TryStreamExt;
 use testcontainers_modules::testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
@@ -199,6 +199,29 @@ async fn file_backend_put_stream() {
     put_stream_roundtrip(&storage).await;
     put_stream_handles_empty_objects_and_large_chunks(&storage).await;
     put_stream_error_leaves_no_object(&storage).await;
+}
+
+#[tokio::test]
+async fn deleting_one_orgs_blob_preserves_the_other_orgs_blob() {
+    use sha2::{Digest, Sha256};
+    use uuid::Uuid;
+
+    let dir = tempfile::tempdir().unwrap();
+    let storage = file_storage(&dir);
+    let content = Bytes::from_static(b"shared content");
+    let digest = Sha256::digest(&content);
+    let key_a = ObjectKey::for_blob(Uuid::new_v4(), digest.as_ref());
+    let key_b = ObjectKey::for_blob(Uuid::new_v4(), digest.as_ref());
+
+    storage.put(&key_a, content.clone()).await.unwrap();
+    storage.put(&key_b, content).await.unwrap();
+    storage.delete(&key_a).await.unwrap();
+
+    assert!(!storage.exists(&key_a).await.unwrap());
+    assert_eq!(
+        read_all(&storage, key_b.as_str()).await,
+        Some((14, b"shared content".to_vec()))
+    );
 }
 
 #[tokio::test]
