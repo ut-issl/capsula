@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE api_tokens\n        SET last_used_at = GREATEST(last_used_at, $2),\n            expires_at = CASE WHEN expires_at IS NOT NULL THEN GREATEST(expires_at, $3) END\n        WHERE id = $1\n          AND revoked_at IS NULL\n          AND (expires_at IS NULL OR expires_at > clock_timestamp())\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bb1db84669d2e3d366e09ac9d0506fcd585b9ad3d5d7f56c32b7a1a67d80d088"
+}

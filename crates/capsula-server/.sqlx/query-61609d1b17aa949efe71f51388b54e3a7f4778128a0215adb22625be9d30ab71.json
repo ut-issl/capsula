@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH active_org AS MATERIALIZED (\n            SELECT id FROM organizations WHERE id = $2 AND deleted_at IS NULL FOR SHARE\n        )\n        UPDATE invitations i\n        SET uses = i.uses + 1\n        FROM active_org\n        WHERE i.id = $1 AND i.org_id = active_org.id\n          AND i.revoked_at IS NULL\n          AND i.expires_at > clock_timestamp()\n          AND (i.max_uses IS NULL OR i.uses < i.max_uses)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "61609d1b17aa949efe71f51388b54e3a7f4778128a0215adb22625be9d30ab71"
+}
