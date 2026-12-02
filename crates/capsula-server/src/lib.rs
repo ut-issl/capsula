@@ -84,6 +84,7 @@ pub struct AppState {
 }
 
 pub mod config;
+pub mod db;
 mod models;
 mod query;
 pub mod storage;
