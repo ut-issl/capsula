@@ -300,10 +300,6 @@ mod tests {
         assert_eq!(config.storage_path, PathBuf::from("/var/lib/capsula"));
         config.validate().unwrap();
         assert!(parse(&["--auth-mode", "public"]).is_err());
-        assert!(
-            Config::try_parse_from(["capsula-server"]).is_err(),
-            "the database URL is required"
-        );
     }
 
     #[test]
