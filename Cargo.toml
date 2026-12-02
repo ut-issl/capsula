@@ -58,7 +58,8 @@ sqlx = { version = "0.9", features = [
   "chrono",
   "postgres",
   "runtime-tokio",
-  "tls-rustls"
+  "tls-rustls",
+  "uuid"
 ] }
 sysinfo = "0.40"
 tempfile = "3"

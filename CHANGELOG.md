@@ -5,6 +5,19 @@ Add a `## v<version>` section before running the release workflow (see `RELEASIN
 The `rs-v*` sections are the early releases of the Rust rewrite.
 Releases of the earlier Python implementation (v0.8.0 and before) are listed on [GitHub Releases](https://github.com/ut-issl/capsula/releases).
 
+## Unreleased
+
+### New Features
+
+#### capsula-server: multi-tenant foundations behind the scenes
+
+The server is being extended into a multi-tenant service (organizations, vaults, runs; see <https://github.com/ut-issl/capsula/issues/1352>) without changing what it does today. This release adds the new tables and attaches the existing data to a seeded `local` organization through an additive migration; existing databases migrate in place. API v1 and the web pages behave as before and only see the `local` organization. New optional settings `CAPSULA_STORAGE_URL`, `CAPSULA_AUTH_MODE` (default `dev`, today's behavior), `CAPSULA_PUBLIC_URL` and the `CAPSULA_OIDC_*` / `CAPSULA_GITHUB_*` variables are parsed ahead of the features that use them. Local development uses `compose.yaml` with PostgreSQL and a versitygw object storage service (`just start-deps`); `.env.server` is no longer tracked, copy `.env.server.example` instead.
+
+### Bug Fixes
+
+- `GET /health` returns HTTP 503 with a fixed body when the database is unreachable instead of HTTP 200 with the error text.
+- Captured-file paths with a Windows drive letter after a `./` prefix are rejected like other absolute paths.
+
 ## v0.16.0
 
 This release makes hook failures stop the run instead of being recorded and ignored, ships prebuilt `capsula` binaries for the first time, and fixes a bug that recorded rejected Slack notifications as sent.

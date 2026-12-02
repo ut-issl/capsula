@@ -167,6 +167,8 @@ The command receives these environment variables: `CAPSULA_RUN_ID`, `CAPSULA_RUN
 
 `capsula-server` is an Axum web server backed by PostgreSQL and SQLx. It runs embedded migrations on startup and stores deduplicated uploaded files under the configured storage path. The HTML UI is served at `/`, `/vaults`, `/runs`, and `/runs/{id}`.
 
+The server is being extended into a multi-tenant service (issue #1352, trunk-based: every PR leaves `main` releasable). The schema already has the organization / vault / credential tables and every run row carries `org_id`; API v1 reads and writes only the seeded `local` organization (`capsula_server::LOCAL_ORG_ID`). The object storage wrapper (`src/storage.rs`, `object_store`, `file://` for development and tests only) and the configuration module (`src/config.rs`) are in place ahead of API v2, which is added behind `CAPSULA_API_V2`. Legacy columns (`runs.vault`, `captured_files.storage_path`) and API v1 are removed in a later contract step.
+
 Important API routes include:
 
 - `GET /health`

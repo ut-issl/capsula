@@ -105,7 +105,9 @@ pub struct CapturedFile {
     pub path: String,
     pub size: i64,
     pub hash: Option<String>,
-    pub storage_path: String,
+    /// Location on the server's disk for files uploaded through API v1.
+    /// `None` for files that live in object storage (API v2).
+    pub storage_path: Option<String>,
     pub content_type: Option<String>,
 }
 
