@@ -3,8 +3,8 @@
 //! Each module owns the queries of one table (or a tight group of tables) and
 //! the Rust types for its rows. Functions take any [`sqlx::PgExecutor`], so
 //! they work with a pool as well as inside a transaction. Every org-scoped
-//! query takes the `org_id` explicitly; only `users`, `tokens` and `ssh_keys`
-//! are not scoped to an organization.
+//! query takes the `org_id` explicitly. Invitation lookup by code hash resolves
+//! the organization before redemption.
 //!
 //! Errors are returned as [`sqlx::Error`]; use [`is_unique_violation`] to
 //! recognize duplicate keys (for example a run pushed twice).
@@ -19,6 +19,15 @@ pub mod vaults;
 
 #[cfg(test)]
 pub(crate) mod test_support;
+
+/// Highest page size accepted by the paginated queries.
+pub const MAX_LIMIT: i64 = 1_000;
+/// Highest offset accepted by the paginated queries.
+pub const MAX_OFFSET: i64 = 100_000;
+
+fn clamp_page(limit: i64, offset: i64) -> (i64, i64) {
+    (limit.clamp(0, MAX_LIMIT), offset.clamp(0, MAX_OFFSET))
+}
 
 /// Whether `error` is a unique-constraint violation (`SQLSTATE 23505`).
 #[must_use]

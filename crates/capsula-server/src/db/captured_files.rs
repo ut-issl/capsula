@@ -154,6 +154,11 @@ mod tests {
     use crate::db::runs::{self, NewRun};
     use crate::db::test_support::{test_pool, user_with_org};
     use crate::db::vaults;
+    use crate::storage::ObjectKey;
+
+    const SHARED_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const OTHER_HASH: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const REPLACED_HASH: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 
     fn file<'a>(path: &'a str, hash: &'a str, key: &'a str) -> NewCapturedFile<'a> {
         NewCapturedFile {
@@ -176,25 +181,30 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let shared_key = format!("{}/sha256/aa/bb/aabb", org.id);
-        let only_a_key = format!("{}/sha256/cc/dd/ccdd", org.id);
+        let shared_key = ObjectKey::for_blob(org.id, &[0xaa; 32]);
+        let only_a_key = ObjectKey::for_blob(org.id, &[0xbb; 32]);
 
         let a_out = upsert(
             &pool,
             org.id,
             "01A",
-            &file("out/result.txt", "aabb", &shared_key),
+            &file("out/result.txt", SHARED_HASH, shared_key.as_str()),
         )
         .await
         .unwrap();
-        upsert(&pool, org.id, "01A", &file("log.txt", "ccdd", &only_a_key))
-            .await
-            .unwrap();
+        upsert(
+            &pool,
+            org.id,
+            "01A",
+            &file("log.txt", OTHER_HASH, only_a_key.as_str()),
+        )
+        .await
+        .unwrap();
         upsert(
             &pool,
             org.id,
             "01B",
-            &file("result.txt", "aabb", &shared_key),
+            &file("result.txt", SHARED_HASH, shared_key.as_str()),
         )
         .await
         .unwrap();
@@ -223,8 +233,8 @@ mod tests {
             &NewCapturedFile {
                 path: "out/result.txt",
                 size: 10,
-                hash: "eeff",
-                storage_key: &format!("{}/sha256/ee/ff/eeff", org.id),
+                hash: REPLACED_HASH,
+                storage_key: ObjectKey::for_blob(org.id, &[0xcc; 32]).as_str(),
                 content_type: None,
             },
         )
@@ -239,14 +249,34 @@ mod tests {
         let mut keys = storage_keys(&pool, org.id, "01A").await.unwrap();
         keys.sort();
         assert_eq!(keys.len(), 2);
-        assert!(is_referenced(&pool, org.id, &shared_key).await.unwrap());
-        assert!(is_referenced(&pool, org.id, &only_a_key).await.unwrap());
-        assert!(!is_referenced(&pool, other.id, &shared_key).await.unwrap());
+        assert!(
+            is_referenced(&pool, org.id, shared_key.as_str())
+                .await
+                .unwrap()
+        );
+        assert!(
+            is_referenced(&pool, org.id, only_a_key.as_str())
+                .await
+                .unwrap()
+        );
+        assert!(
+            !is_referenced(&pool, other.id, shared_key.as_str())
+                .await
+                .unwrap()
+        );
 
         runs::delete(&pool, org.id, "01A").await.unwrap();
         assert_eq!(list(&pool, org.id, "01A").await.unwrap(), vec![]);
-        assert!(is_referenced(&pool, org.id, &shared_key).await.unwrap());
-        assert!(!is_referenced(&pool, org.id, &only_a_key).await.unwrap());
+        assert!(
+            is_referenced(&pool, org.id, shared_key.as_str())
+                .await
+                .unwrap()
+        );
+        assert!(
+            !is_referenced(&pool, org.id, only_a_key.as_str())
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -258,9 +288,29 @@ mod tests {
         runs::create(&pool, org.id, &NewRun::minimal("01A", vault.id, Utc::now()))
             .await
             .unwrap();
-        let err = upsert(&pool, other.id, "01A", &file("x", "h", "k"))
-            .await
-            .unwrap_err();
+        let other_key = ObjectKey::for_blob(other.id, &[0xaa; 32]);
+        let err = upsert(
+            &pool,
+            other.id,
+            "01A",
+            &file("x", SHARED_HASH, other_key.as_str()),
+        )
+        .await
+        .unwrap_err();
         assert!(is_foreign_key_violation(&err), "{err}");
+
+        let err = upsert(
+            &pool,
+            org.id,
+            "01A",
+            &file("x", SHARED_HASH, other_key.as_str()),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, sqlx::Error::Database(ref e)
+            if e.constraint() == Some("captured_files_blob_key_check")),
+            "{err}"
+        );
     }
 }

@@ -1,10 +1,12 @@
 //! Runs: the records pushed by `capsula push`. Run ids are ULIDs chosen by the
 //! CLI and unique within an organization.
 
+use super::clamp_page;
+pub use super::{MAX_LIMIT, MAX_OFFSET};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sql_json_path::JsonPath;
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{Arguments, PgExecutor, PgPool, Postgres, postgres::PgArguments};
 use std::fmt::Write;
 use uuid::Uuid;
 
@@ -60,10 +62,6 @@ impl<'a> NewRun<'a> {
         }
     }
 }
-
-const COLUMNS: &str = "org_id, id, vault_id, name, timestamp, command, project_root, \
-                       exit_code, duration_ms, stdout, stderr, pushed_by_user_id, \
-                       created_at, updated_at";
 
 /// Insert a run. Fails with a unique violation when `(org_id, id)` exists and
 /// with a foreign-key violation when the vault does not belong to the org.
@@ -125,6 +123,7 @@ pub async fn list(
     limit: i64,
     offset: i64,
 ) -> sqlx::Result<Vec<Run>> {
+    let (limit, offset) = clamp_page(limit, offset);
     sqlx::query_as!(
         Run,
         r#"
@@ -179,11 +178,8 @@ pub async fn delete(exec: impl PgExecutor<'_>, org_id: Uuid, id: &str) -> sqlx::
 
 /// Maximum length of a `JSONPath` expression (denial-of-service guard).
 const MAX_JSONPATH_LENGTH: usize = 500;
-/// Callers asking for more rows than this are clamped.
-pub const MAX_LIMIT: i64 = 1_000;
-/// Callers asking for a larger offset than this are clamped; a huge OFFSET
-/// forces a sequential scan.
-pub const MAX_OFFSET: i64 = 100_000;
+/// Bound the number of correlated hook queries in one search.
+const MAX_HOOK_FILTERS: usize = 32;
 const DEFAULT_LIMIT: i64 = 100;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +214,7 @@ pub struct RunSearch {
     pub exit_code: Option<i32>,
     /// Only successful (`exit_code = 0`) or only failed runs.
     pub success: Option<bool>,
+    /// Up to 32 hook filters, combined with AND.
     pub hook_filters: Vec<HookFilter>,
     pub order: SortOrder,
     /// Defaults to 100, clamped to [`MAX_LIMIT`].
@@ -237,35 +234,38 @@ pub struct SearchResult {
 pub enum SearchError {
     #[error("invalid JSONPath expression: {0}")]
     InvalidJsonPath(String),
+    #[error("at most {MAX_HOOK_FILTERS} hook filters are supported")]
+    TooManyHookFilters,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
 
 /// Search the runs of an organization.
 ///
-/// Takes a pool because it runs a count query and a page query.
+/// The total and page use the same database snapshot.
 pub async fn search(
     pool: &PgPool,
     org_id: Uuid,
     criteria: &RunSearch,
 ) -> Result<SearchResult, SearchError> {
     let query = SearchQuery::build(org_id, criteria)?;
+    let arguments = query.arguments()?;
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await?;
 
-    // SAFETY: `SearchQuery` interpolates only server-selected SQL fragments
-    // (fixed column predicates, `$n` placeholders, a fixed sort order and
-    // clamped numeric LIMIT/OFFSET). Every user-provided value is bound.
-    let total = query
-        .bind_all(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(
-            query.count_sql(),
-        )))
-        .fetch_one(pool)
-        .await?;
-    let runs = query
-        .bind_all_as(sqlx::query_as::<_, Run>(sqlx::AssertSqlSafe(
-            query.page_sql(),
-        )))
-        .fetch_all(pool)
-        .await?;
+    // SearchQuery emits fixed SQL clauses and placeholders. User values are bound.
+    let total = sqlx::query_scalar_with::<Postgres, i64, _>(
+        sqlx::AssertSqlSafe(query.count_sql()),
+        arguments.clone(),
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let runs =
+        sqlx::query_as_with::<Postgres, Run, _>(sqlx::AssertSqlSafe(query.page_sql()), arguments)
+            .fetch_all(&mut *tx)
+            .await?;
+    tx.commit().await?;
 
     Ok(SearchResult { total, runs })
 }
@@ -290,12 +290,20 @@ struct SearchQuery {
 
 impl SearchQuery {
     fn build(org_id: Uuid, criteria: &RunSearch) -> Result<Self, SearchError> {
+        if criteria.hook_filters.len() > MAX_HOOK_FILTERS {
+            return Err(SearchError::TooManyHookFilters);
+        }
+
+        let (limit, offset) = clamp_page(
+            criteria.limit.unwrap_or(DEFAULT_LIMIT),
+            criteria.offset.unwrap_or(0),
+        );
         let mut query = Self {
             conditions: Vec::new(),
             bind_values: Vec::new(),
             order: criteria.order.clone(),
-            limit: criteria.limit.unwrap_or(DEFAULT_LIMIT).clamp(0, MAX_LIMIT),
-            offset: criteria.offset.unwrap_or(0).clamp(0, MAX_OFFSET),
+            limit,
+            offset,
         };
 
         let p = query.bind(BindValue::Uuid(org_id));
@@ -374,14 +382,7 @@ impl SearchQuery {
     }
 
     fn page_sql(&self) -> String {
-        let mut sql = String::from("SELECT ");
-        sql.push_str(
-            &COLUMNS
-                .split(", ")
-                .map(|c| format!("r.{}", c.trim()))
-                .collect::<Vec<_>>()
-                .join(", "),
-        );
+        let mut sql = String::from("SELECT r.*");
         sql.push_str(&self.source_and_filter_sql());
         match self.order {
             SortOrder::LatestFirst => sql.push_str(" ORDER BY r.timestamp DESC, r.id DESC"),
@@ -391,34 +392,18 @@ impl SearchQuery {
         sql
     }
 
-    fn bind_all<'q, O>(
-        &'q self,
-        mut query: sqlx::query::QueryScalar<'q, sqlx::Postgres, O, sqlx::postgres::PgArguments>,
-    ) -> sqlx::query::QueryScalar<'q, sqlx::Postgres, O, sqlx::postgres::PgArguments> {
+    fn arguments(&self) -> sqlx::Result<PgArguments> {
+        let mut arguments = PgArguments::default();
         for value in &self.bind_values {
-            query = match value {
-                BindValue::Uuid(v) => query.bind(*v),
-                BindValue::String(v) => query.bind(v.as_str()),
-                BindValue::I32(v) => query.bind(*v),
-                BindValue::DateTime(v) => query.bind(*v),
-            };
+            match value {
+                BindValue::Uuid(v) => arguments.add(*v),
+                BindValue::String(v) => arguments.add(v.as_str()),
+                BindValue::I32(v) => arguments.add(*v),
+                BindValue::DateTime(v) => arguments.add(*v),
+            }
+            .map_err(sqlx::Error::Encode)?;
         }
-        query
-    }
-
-    fn bind_all_as<'q, O>(
-        &'q self,
-        mut query: sqlx::query::QueryAs<'q, sqlx::Postgres, O, sqlx::postgres::PgArguments>,
-    ) -> sqlx::query::QueryAs<'q, sqlx::Postgres, O, sqlx::postgres::PgArguments> {
-        for value in &self.bind_values {
-            query = match value {
-                BindValue::Uuid(v) => query.bind(*v),
-                BindValue::String(v) => query.bind(v.as_str()),
-                BindValue::I32(v) => query.bind(*v),
-                BindValue::DateTime(v) => query.bind(*v),
-            };
-        }
-        query
+        Ok(arguments)
     }
 }
 
@@ -833,6 +818,25 @@ mod tests {
             .unwrap_err();
             assert!(matches!(err, SearchError::InvalidJsonPath(_)), "{err}");
         }
+    }
+
+    #[test]
+    fn bounds_the_number_of_hook_filters() {
+        let filter = HookFilter {
+            hook_id: "capture-json".into(),
+            config_filter: None,
+            output_filter: "$.result".into(),
+        };
+        let mut criteria = RunSearch {
+            hook_filters: vec![filter.clone(); MAX_HOOK_FILTERS],
+            ..Default::default()
+        };
+        assert!(SearchQuery::build(Uuid::nil(), &criteria).is_ok());
+        criteria.hook_filters.push(filter);
+        assert!(matches!(
+            SearchQuery::build(Uuid::nil(), &criteria),
+            Err(SearchError::TooManyHookFilters)
+        ));
     }
 
     #[test]

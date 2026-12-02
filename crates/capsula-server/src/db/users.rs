@@ -92,7 +92,7 @@ pub async fn update_profile(
     Ok(result.rows_affected() == 1)
 }
 
-/// Record that the user accepted the terms at `at`. Returns whether the user exists.
+/// Record the latest terms acceptance. Returns whether the user exists.
 pub async fn accept_terms(
     exec: impl PgExecutor<'_>,
     id: Uuid,
@@ -101,7 +101,7 @@ pub async fn accept_terms(
     let result = sqlx::query!(
         r#"
         UPDATE users
-        SET accepted_terms_at = $2
+        SET accepted_terms_at = GREATEST(accepted_terms_at, $2)
         WHERE id = $1
         "#,
         id,
@@ -112,9 +112,11 @@ pub async fn accept_terms(
     Ok(result.rows_affected() == 1)
 }
 
-/// Delete a user. Memberships, identities, keys, tokens and sessions cascade;
-/// runs they pushed keep existing with `pushed_by_user_id` set to NULL.
-/// Returns whether the user existed.
+/// Delete a user and return whether they existed.
+///
+/// Memberships, identities, keys, tokens and sessions cascade. Runs
+/// retain their metadata with `pushed_by_user_id` set to NULL.
+/// The last owner of an active team must transfer ownership first.
 pub async fn delete(exec: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<bool> {
     let result = sqlx::query!("DELETE FROM users WHERE id = $1", id)
         .execute(exec)
@@ -157,6 +159,11 @@ mod tests {
         // PostgreSQL stores microseconds; truncate so the round trip compares equal.
         let at = Utc::now().trunc_subsecs(6);
         assert!(accept_terms(&pool, user.id, at).await.unwrap());
+        assert!(
+            accept_terms(&pool, user.id, at - chrono::Duration::seconds(1))
+                .await
+                .unwrap()
+        );
         let updated = get(&pool, user.id).await.unwrap().unwrap();
         assert_eq!(updated.display_name, "Alice B.");
         assert_eq!(updated.primary_email, None);

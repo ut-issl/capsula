@@ -140,6 +140,8 @@ pub async fn list(exec: impl PgExecutor<'_>, org_id: Uuid) -> sqlx::Result<Vec<M
 }
 
 /// Change a member's role. Returns whether the membership exists.
+///
+/// Demoting the last owner of an active team violates `memberships_last_team_owner`.
 pub async fn set_role(
     exec: impl PgExecutor<'_>,
     org_id: Uuid,
@@ -163,6 +165,8 @@ pub async fn set_role(
 
 /// Remove a member. Their runs stay in the organization. Returns whether the
 /// membership existed.
+///
+/// Removing the last owner of an active team violates `memberships_last_team_owner`.
 pub async fn remove(exec: impl PgExecutor<'_>, org_id: Uuid, user_id: Uuid) -> sqlx::Result<bool> {
     let result = sqlx::query!(
         "DELETE FROM memberships WHERE org_id = $1 AND user_id = $2",
@@ -174,8 +178,8 @@ pub async fn remove(exec: impl PgExecutor<'_>, org_id: Uuid, user_id: Uuid) -> s
     Ok(result.rows_affected() == 1)
 }
 
-/// How many owners an organization has. Callers refuse to remove or demote
-/// the last one.
+/// How many owners an organization has. The database rejects removing or
+/// demoting the last owner of an active team.
 pub async fn count_owners(exec: impl PgExecutor<'_>, org_id: Uuid) -> sqlx::Result<i64> {
     sqlx::query_scalar!(
         r#"
@@ -266,6 +270,54 @@ mod tests {
         // Bob's personal membership is untouched.
         assert!(get(&pool, bob.id, bob.id).await.unwrap().is_none()); // org id != user id
         assert_eq!(orgs::list_for_user(&pool, bob.id).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_owner_changes_preserve_one_active_team_owner() {
+        let pool = test_pool().await;
+        let (alice, _) = user_with_org(&pool, "alice").await;
+        let (bob, _) = user_with_org(&pool, "bob").await;
+        let team = orgs::create(
+            &pool,
+            &NewOrg {
+                slug: "team",
+                name: "Team",
+                kind: OrgKind::Team,
+            },
+        )
+        .await
+        .unwrap();
+        add(&pool, team.id, alice.id, Role::Owner).await.unwrap();
+        add(&pool, team.id, bob.id, Role::Owner).await.unwrap();
+
+        let (remove_result, demote_result) = tokio::join!(
+            remove(&pool, team.id, alice.id),
+            set_role(&pool, team.id, bob.id, Role::Member),
+        );
+        assert_ne!(remove_result.is_ok(), demote_result.is_ok());
+        let error = remove_result.err().or_else(|| demote_result.err()).unwrap();
+        assert!(
+            matches!(error, sqlx::Error::Database(ref e)
+            if e.constraint() == Some("memberships_last_team_owner")),
+            "{error}"
+        );
+        assert_eq!(count_owners(&pool, team.id).await.unwrap(), 1);
+        let owner = list(&pool, team.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|member| member.role == Role::Owner)
+            .unwrap();
+        assert!(
+            crate::db::users::delete(&pool, owner.user.id)
+                .await
+                .is_err()
+        );
+
+        orgs::soft_delete(&pool, team.id).await.unwrap();
+        remove(&pool, team.id, alice.id).await.unwrap();
+        remove(&pool, team.id, bob.id).await.unwrap();
+        assert_eq!(count_owners(&pool, team.id).await.unwrap(), 0);
     }
 
     #[tokio::test]
