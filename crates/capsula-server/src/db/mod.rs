@@ -9,12 +9,25 @@
 //! Errors are returned as [`sqlx::Error`]; use [`is_unique_violation`] to
 //! recognize duplicate keys (for example a run pushed twice).
 
+pub mod captured_files;
 pub mod memberships;
 pub mod orgs;
+pub mod run_outputs;
+pub mod runs;
 pub mod users;
+pub mod vaults;
 
 #[cfg(test)]
 pub(crate) mod test_support;
+
+/// Highest page size accepted by the paginated queries.
+pub const MAX_LIMIT: i64 = 1_000;
+/// Highest offset accepted by the paginated queries.
+pub const MAX_OFFSET: i64 = 100_000;
+
+fn clamp_page(limit: i64, offset: i64) -> (i64, i64) {
+    (limit.clamp(0, MAX_LIMIT), offset.clamp(0, MAX_OFFSET))
+}
 
 /// Whether `error` is a unique-constraint violation (`SQLSTATE 23505`).
 #[must_use]
