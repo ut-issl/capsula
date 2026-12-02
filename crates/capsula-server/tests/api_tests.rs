@@ -1,7 +1,9 @@
 //! Integration tests for Capsula server API endpoints.
 #![cfg(test)]
 
-use capsula_server::{build_app, create_pool};
+use capsula_server::config::Config;
+use capsula_server::{AppState, build_app, create_pool};
+use clap::Parser;
 use serde_json::json;
 use testcontainers_modules::{
     postgres::Postgres,
@@ -37,8 +39,16 @@ impl TestContext {
         migrator.run(&pool).await.unwrap();
 
         let storage_path = std::env::temp_dir().join("capsula-test-storage");
-        // Use 100MB limit for tests (same as production default)
-        let app = build_app(pool, storage_path, 104_857_600);
+        // Defaults otherwise: 100MB body limit, `dev` auth mode, no object storage.
+        let config = Config::try_parse_from([
+            "capsula-server",
+            "--database-url",
+            &database_url,
+            "--storage-path",
+            storage_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        let app = build_app(AppState::new(pool, None, config));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
