@@ -263,6 +263,10 @@ FOR EACH ROW EXECUTE FUNCTION runs_sync_vault();
 
 -- Hook outputs --------------------------------------------------------------
 
+-- Row ids become 64-bit, as in the target data model.
+ALTER TABLE run_outputs ALTER COLUMN id TYPE BIGINT;
+ALTER SEQUENCE run_outputs_id_seq AS BIGINT;
+
 ALTER TABLE run_outputs
     ADD COLUMN org_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001',
     ADD CONSTRAINT run_outputs_org_run_fkey
@@ -279,6 +283,9 @@ CREATE INDEX idx_run_outputs_org_hook ON run_outputs(org_id, hook_id);
 -- stores it in object storage under `storage_key`
 -- (`{org_id}/sha256/{hash[0..2]}/{hash[2..4]}/{hash}`). A row has one of the
 -- two until the contract step drops `storage_path`.
+ALTER TABLE captured_files ALTER COLUMN id TYPE BIGINT;
+ALTER SEQUENCE captured_files_id_seq AS BIGINT;
+
 ALTER TABLE captured_files
     ADD COLUMN org_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001',
     ADD COLUMN storage_key TEXT,

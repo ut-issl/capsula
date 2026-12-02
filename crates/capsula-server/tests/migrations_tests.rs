@@ -153,6 +153,15 @@ async fn existing_v1_data_is_attached_to_the_local_organization() {
     assert_eq!(org_id, LOCAL_ORG_ID);
     assert_eq!(storage_path.as_deref(), Some("/srv/storage/ab/abc"));
     assert_eq!(storage_key, None);
+    // Row ids are 64-bit after the migration.
+    let id_types: Vec<String> = sqlx::query_scalar(
+        "SELECT data_type::text FROM information_schema.columns \
+         WHERE table_name IN ('run_outputs', 'captured_files') AND column_name = 'id'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(id_types, ["bigint", "bigint"]);
     let outputs: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM run_outputs WHERE org_id = $1 AND run_id = '01A'")
             .bind(LOCAL_ORG_ID)
