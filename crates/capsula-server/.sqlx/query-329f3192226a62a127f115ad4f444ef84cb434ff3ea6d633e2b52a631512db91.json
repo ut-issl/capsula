@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT storage_key AS \"storage_key!\"\n        FROM captured_files\n        WHERE org_id = $1 AND run_id = $2 AND storage_key IS NOT NULL\n        ORDER BY storage_key\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "storage_key!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "captured_files",
+            "name": "storage_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "329f3192226a62a127f115ad4f444ef84cb434ff3ea6d633e2b52a631512db91"
+}
