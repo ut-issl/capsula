@@ -64,7 +64,8 @@ The server will start on `http://127.0.0.1:8500` by default.
 - `s3`: an S3-compatible object storage ([versitygw](https://github.com/versity/versitygw)) serving a Docker volume. The bucket named by `S3_BUCKET` is created when the service starts. This service is for development and tests only; use a managed S3-compatible service in production.
 - `app`: the server itself, built from `Dockerfile`.
 
-The `just` recipes read their settings from `.env.server`, which is ignored by Git:
+The `just` recipes read their settings from `.env.server`, which is ignored by Git.
+For a new setup, copy the example file and start the services.
 
 ```bash
 cp .env.server.example .env.server   # adjust ports and credentials if needed
@@ -75,12 +76,21 @@ just stop-deps                       # stop every compose service
 
 `just start-deps` requires [`dotenvx`](https://dotenvx.com/) and Docker. The object storage listens on `S3_PORT` (default `7070`) and accepts the credentials from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`; `.env.server.example` points `AWS_ENDPOINT_URL` at it and sets `AWS_ALLOW_HTTP=true`, which is only acceptable locally.
 
-Without `just`, the same can be done with Docker Compose directly:
+If you already have a PostgreSQL-only `.env.server`, keep its database settings
+and add the S3 settings from `.env.server.example` before running `just start-deps`.
+`just start-db` still works with the PostgreSQL-only settings. When changing
+`S3_PORT` or `S3_BUCKET`, update `AWS_ENDPOINT_URL` or `CAPSULA_STORAGE_URL`,
+respectively, for the server running on the host.
+
+Without `just`, use Docker Compose and load the same database settings when
+starting the server.
 
 ```bash
 docker compose --env-file .env.server up postgres s3 --detach --wait
-dotenvx run -f .env.server -- cargo run -p capsula-server -- \
-  --database-url "postgresql://capsula:capsula_dev@localhost:5432/capsula"
+dotenvx run -f .env.server -- sh -c '
+  exec cargo run -p capsula-server -- \
+    --database-url "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/${POSTGRES_DB}"
+'
 ```
 
 ## Command Line Options

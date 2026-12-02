@@ -19,14 +19,22 @@ services:
   # `mkdir` before the gateway starts. Not for production use.
   s3:
     image: versity/versitygw:v1.11.0@sha256:8319a530d08d537426e2f855bae5280709795dc73a3f0c347973ef915d6343c5
-    entrypoint: ["sh", "-c", "mkdir -p \"/data/$$S3_BUCKET\" && exec versitygw posix /data"]
+    # Check S3 credentials here so commands targeting only PostgreSQL still work.
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        : "$${ROOT_ACCESS_KEY:?AWS_ACCESS_KEY_ID not set}"
+        : "$${ROOT_SECRET_KEY:?AWS_SECRET_ACCESS_KEY not set}"
+        mkdir -p "/data/$$S3_BUCKET"
+        exec versitygw posix /data
     environment:
-      - ROOT_ACCESS_KEY=${AWS_ACCESS_KEY_ID?Variable AWS_ACCESS_KEY_ID not set}
-      - ROOT_SECRET_KEY=${AWS_SECRET_ACCESS_KEY?Variable AWS_SECRET_ACCESS_KEY not set}
+      - ROOT_ACCESS_KEY=${AWS_ACCESS_KEY_ID:-}
+      - ROOT_SECRET_KEY=${AWS_SECRET_ACCESS_KEY:-}
       - VGW_REGION=${AWS_REGION:-us-east-1}
-      - S3_BUCKET=${S3_BUCKET?Variable S3_BUCKET not set}
+      - S3_BUCKET=${S3_BUCKET:-capsula}
     ports:
-      - "127.0.0.1:${S3_PORT?Variable S3_PORT not set}:7070"
+      - "127.0.0.1:${S3_PORT:-7070}:7070"
     volumes:
       - s3_data:/data
     healthcheck:
@@ -43,9 +51,9 @@ services:
       - CAPSULA_PORT=8500
       - CAPSULA_MAX_BODY_SIZE=${CAPSULA_MAX_BODY_SIZE:-104857600}
       - DATABASE_URL=postgresql://${POSTGRES_USER?Variable POSTGRES_USER not set}:${POSTGRES_PASSWORD?Variable POSTGRES_PASSWORD not set}@postgres:5432/${POSTGRES_DB?Variable POSTGRES_DB not set}
-      - CAPSULA_STORAGE_URL=s3://${S3_BUCKET?Variable S3_BUCKET not set}
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID?Variable AWS_ACCESS_KEY_ID not set}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY?Variable AWS_SECRET_ACCESS_KEY not set}
+      - CAPSULA_STORAGE_URL=s3://${S3_BUCKET:-capsula}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
       - AWS_ENDPOINT_URL=http://s3:7070
       - AWS_REGION=${AWS_REGION:-us-east-1}
       - AWS_ALLOW_HTTP=true
