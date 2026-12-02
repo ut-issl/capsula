@@ -2,19 +2,13 @@
 
 A web server for storing, browsing, and managing Capsula runs with a PostgreSQL database backend.
 
-## Features
-
-- Web UI for browsing runs and vaults
-- REST API for programmatic access
-- File upload and storage for captured files
-- Hook output storage (pre-run and post-run)
-- Vault organization
-- Pagination support
+The multi-tenant server is under development. This version serves a home
+page and database health check. See [API](#api) for endpoint availability.
 
 ## Prerequisites
 
 - PostgreSQL 12 or higher
-- Rust 1.91 or higher (for building from source)
+- Rust 1.95 or higher (for building from source)
 
 ## Database Setup
 
@@ -47,7 +41,7 @@ cargo run -p capsula-server
 
 # Custom host and port
 cargo run -p capsula-server -- \
-  --host 0.0.0.0 \
+  --host 127.0.0.1 \
   --port 8080 \
   --database-url "postgresql://localhost/capsula" \
   --storage-url "s3://capsula-runs" \
@@ -75,7 +69,7 @@ just serve                           # cargo run -p capsula-server with .env.ser
 just stop-deps                       # stop every compose service
 ```
 
-`just start-deps` requires [`dotenvx`](https://dotenvx.com/) and Docker. The object storage listens on `S3_PORT` (default `7070`) and accepts the credentials from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`; `.env.server.example` points `AWS_ENDPOINT_URL` at it and sets `AWS_ALLOW_HTTP=true`, which is only acceptable locally.
+`just start-deps` requires [`dotenvx`](https://dotenvx.com/) and Docker. The object storage listens on `S3_PORT` (default `7070`) and accepts the credentials from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`; `.env.server.example` points `AWS_ENDPOINT_URL` at it and sets `AWS_ALLOW_HTTP=true`, which is only acceptable locally. Compose publishes PostgreSQL, S3 and the app on IPv4 loopback.
 
 Without `just`, the same can be done with Docker Compose directly:
 
@@ -106,7 +100,7 @@ Options:
       --public-url <PUBLIC_URL>
           Public base URL of this server, used for OAuth callbacks and absolute links (for example `https://capsula.example.com`). Required with `--auth-mode oidc` [env: CAPSULA_PUBLIC_URL=]
   -d, --database-url <DATABASE_URL>
-          PostgreSQL connection string [env: DATABASE_URL=]
+          PostgreSQL connection string [env: DATABASE_URL]
       --max-connections <MAX_CONNECTIONS>
           Maximum database connections [env: CAPSULA_MAX_CONNECTIONS=] [default: 5]
       --storage-url <STORAGE_URL>
@@ -168,7 +162,7 @@ In `oidc` mode `--public-url` and at least one identity provider (all three `CAP
 
 ```bash
 capsula-server \
-  --host 0.0.0.0 \
+  --host 127.0.0.1 \
   --port 8080 \
   --database-url "postgresql://localhost/capsula" \
   --storage-url "s3://capsula-runs" \
@@ -183,7 +177,7 @@ capsula-server \
 export DATABASE_URL="postgresql://localhost/capsula"
 export CAPSULA_STORAGE_URL="s3://capsula-runs"
 export CAPSULA_AUTH_MODE="dev"
-export CAPSULA_HOST="0.0.0.0"
+export CAPSULA_HOST="127.0.0.1"
 export CAPSULA_PORT="8080"
 export RUST_LOG="debug"
 export CAPSULA_MAX_BODY_SIZE="209715200"  # 200MB
@@ -218,12 +212,20 @@ Captured files are stored content-addressed per organization under the key `{org
 
 The single-tenant API v1 (`/api/v1/*`) and the `/vaults` and `/runs` pages have been removed together with their schema. The resource-oriented API v2 (`/api/v2/orgs/{org}/...`) and the `/o/{org}/...` web UI are added resource by resource; the design is tracked in [ut-issl/capsula#1352](https://github.com/ut-issl/capsula/issues/1352). Until then the server serves:
 
-- `GET /health` - Health check (database connectivity)
+- `GET /health` - Database health check (HTTP 200 when reachable, HTTP 503 on failure)
 - `GET /` - Placeholder home page
 
 ## Database Schema
 
-The schema is a single baseline migration, `migrations/0001_baseline.sql`. Databases created by earlier versions are not migrated: drop and recreate the database, then refill it with `capsula push --all` from the local `.capsula/` directories.
+The multi-tenant schema starts with `migrations/0001_baseline.sql`, followed by
+`migrations/0002_enforce_record_invariants.sql`. The second migration validates
+existing rows before enforcing the credential, invitation, and artifact
+constraints. Active teams must retain an owner when a membership or its user
+account is removed.
+
+Databases from the single-tenant API v1 require a separate empty database.
+Keep the old database and local `.capsula/` directories until a compatible API
+v2 client and server can re-upload and verify the runs.
 
 | Table | Purpose |
 |-------|---------|

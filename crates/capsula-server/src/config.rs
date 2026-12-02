@@ -5,8 +5,9 @@
 //! combinations that clap cannot express, such as the identity-provider
 //! settings required by [`AuthMode::Oidc`].
 
+use crate::storage::{StorageError, validate_storage_url};
 use clap::{Parser, ValueEnum};
-use std::fmt;
+use std::{fmt, net::Ipv6Addr};
 use url::Url;
 
 /// How callers are authenticated.
@@ -87,11 +88,11 @@ pub struct Config {
     pub public_url: Option<Url>,
 
     /// PostgreSQL connection string
-    #[arg(short, long, env = "DATABASE_URL")]
+    #[arg(short, long, env = "DATABASE_URL", hide_env_values = true)]
     pub database_url: SecretString,
 
     /// Maximum database connections
-    #[arg(long, env = "CAPSULA_MAX_CONNECTIONS", default_value = "5")]
+    #[arg(long, env = "CAPSULA_MAX_CONNECTIONS", default_value = "5", value_parser = clap::value_parser!(u32).range(1..))]
     pub max_connections: u32,
 
     /// Object storage for captured files: `s3://bucket[/prefix]` (settings
@@ -143,7 +144,7 @@ pub struct Config {
 }
 
 /// A configuration that clap accepted but that cannot be used.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("--auth-mode oidc requires --public-url (CAPSULA_PUBLIC_URL)")]
     PublicUrlRequired,
@@ -151,8 +152,10 @@ pub enum ConfigError {
         "--auth-mode oidc requires at least one identity provider: set the CAPSULA_OIDC_* or the CAPSULA_GITHUB_* variables"
     )]
     NoIdentityProvider,
-    #[error("--public-url must be an http(s) URL without query or fragment, got `{0}`")]
-    InvalidPublicUrl(Url),
+    #[error("--public-url must be an http(s) URL without credentials, query or fragment")]
+    InvalidPublicUrl,
+    #[error("--storage-url: {0}")]
+    InvalidStorageUrl(#[from] StorageError),
 }
 
 impl Config {
@@ -162,10 +165,12 @@ impl Config {
             let is_http = matches!(public_url.scheme(), "http" | "https");
             if !is_http
                 || public_url.host_str().is_none()
+                || !public_url.username().is_empty()
+                || public_url.password().is_some()
                 || public_url.query().is_some()
                 || public_url.fragment().is_some()
             {
-                return Err(ConfigError::InvalidPublicUrl(public_url.clone()));
+                return Err(ConfigError::InvalidPublicUrl);
             }
         }
         if self.auth_mode == AuthMode::Oidc {
@@ -176,6 +181,7 @@ impl Config {
                 return Err(ConfigError::NoIdentityProvider);
             }
         }
+        validate_storage_url(&self.storage_url)?;
         Ok(())
     }
 
@@ -203,7 +209,11 @@ impl Config {
     /// The `host:port` to bind to.
     #[must_use]
     pub fn bind_addr(&self) -> String {
-        format!("{}:{}", self.host, self.port)
+        if self.host.parse::<Ipv6Addr>().is_ok() {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
     }
 }
 
@@ -212,7 +222,7 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
-        // Clear the process environment from the parse: every option is given explicitly.
+        // Supply the required database and storage options explicitly.
         let base = [
             "capsula-server",
             "--database-url",
@@ -221,6 +231,35 @@ mod tests {
             "file:///tmp/capsula",
         ];
         Config::try_parse_from(base.iter().chain(args))
+    }
+
+    #[test]
+    fn validates_storage_and_pool_settings_and_formats_ipv6() {
+        let mut config = parse(&["--auth-mode", "dev", "--host", "::1"]).unwrap();
+        assert_eq!(config.bind_addr(), "[::1]:8500");
+        config.storage_url = "https://example.com/".parse().unwrap();
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::InvalidStorageUrl(_))
+        ));
+        assert!(parse(&["--auth-mode", "dev", "--max-connections", "0"]).is_err());
+    }
+
+    #[test]
+    fn hides_database_env_values_in_help() {
+        use clap::CommandFactory;
+        let mut command = Config::command();
+        let arg = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "database_url")
+            .unwrap();
+        assert!(arg.is_hide_env_values_set());
+        assert!(
+            command
+                .render_long_help()
+                .to_string()
+                .contains("DATABASE_URL")
+        );
     }
 
     #[test]
@@ -255,7 +294,10 @@ mod tests {
     #[test]
     fn oidc_mode_needs_public_url_and_a_provider() {
         let config = parse(&["--auth-mode", "oidc"]).unwrap();
-        assert_eq!(config.validate(), Err(ConfigError::PublicUrlRequired));
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::PublicUrlRequired)
+        ));
 
         let config = parse(&[
             "--auth-mode",
@@ -264,7 +306,10 @@ mod tests {
             "https://capsula.example.com",
         ])
         .unwrap();
-        assert_eq!(config.validate(), Err(ConfigError::NoIdentityProvider));
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::NoIdentityProvider)
+        ));
 
         let config = parse(&[
             "--auth-mode",
@@ -315,7 +360,7 @@ mod tests {
         ] {
             let config = parse(&["--auth-mode", "dev", "--public-url", bad]).unwrap();
             assert!(
-                matches!(config.validate(), Err(ConfigError::InvalidPublicUrl(_))),
+                matches!(config.validate(), Err(ConfigError::InvalidPublicUrl)),
                 "{bad}"
             );
         }

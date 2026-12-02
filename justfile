@@ -47,7 +47,7 @@ stop-deps:
 
 # Start only PostgreSQL (enough for `just sqlx-prepare`)
 start-db:
-    dotenvx run -f {{ envfile }} -- docker compose up postgres --detach
+    dotenvx run -f {{ envfile }} -- docker compose up postgres --detach --wait
 
 stop-db: stop-deps
 
