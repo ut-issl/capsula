@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, name, timestamp, command, vault, project_root,\n               exit_code, duration_ms, stdout, stderr,\n               created_at, updated_at\n        FROM runs\n        WHERE id = $1\n        ",
+  "query": "\n            SELECT id, name, timestamp, command, vault, project_root,\n                   exit_code, duration_ms, stdout, stderr,\n                   created_at, updated_at\n            FROM runs\n            WHERE org_id = $3\n            ORDER BY timestamp DESC\n            LIMIT $1 OFFSET $2\n            ",
   "describe": {
     "columns": [
       {
@@ -138,7 +138,9 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Int8",
+        "Int8",
+        "Uuid"
       ]
     },
     "nullable": [
@@ -156,5 +158,5 @@
       false
     ]
   },
-  "hash": "6004f67752c9a00900bedbec9a8248e5789a4d861a0cfdfde4cc811e962ddb10"
+  "hash": "e1ad2686227f2f76bf65cf598ee9db0f28166242e0541e3a1e686450b18e5100"
 }

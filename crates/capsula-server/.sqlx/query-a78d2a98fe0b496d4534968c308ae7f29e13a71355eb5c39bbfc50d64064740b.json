@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT phase, hook_index, hook_id, config, output, success, error, failure_reason\n                FROM run_outputs\n                WHERE run_id = $1\n                ORDER BY phase, hook_index\n                ",
+  "query": "\n                SELECT phase, hook_index, hook_id, config, output, success, error, failure_reason\n                FROM run_outputs\n                WHERE run_id = $1 AND org_id = $2\n                ORDER BY phase, hook_index\n                ",
   "describe": {
     "columns": [
       {
@@ -94,7 +94,8 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Text",
+        "Uuid"
       ]
     },
     "nullable": [
@@ -108,5 +109,5 @@
       true
     ]
   },
-  "hash": "70dcffb8996563402af558242561099f9dabcbc8988431fbb7a2fe57c3a85e4c"
+  "hash": "a78d2a98fe0b496d4534968c308ae7f29e13a71355eb5c39bbfc50d64064740b"
 }

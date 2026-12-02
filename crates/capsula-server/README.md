@@ -13,7 +13,7 @@ A web server for storing, browsing, and managing Capsula runs with a PostgreSQL 
 
 ## Prerequisites
 
-- PostgreSQL 12 or higher
+- PostgreSQL 13 or higher
 - Rust 1.91 or higher (for building from source)
 
 ## Database Setup
@@ -227,7 +227,7 @@ Captured files are stored content-addressed per organization under the key `{org
 
 ### Health Check
 
-- `GET /health` - Health check endpoint
+- `GET /health` - Database health check (HTTP 200 when reachable, HTTP 503 on failure)
 
 ## Web UI
 
@@ -274,41 +274,22 @@ capsula vaults list
 
 ## Database Schema
 
-### Runs Table
+Migrations are embedded in the binary and applied on startup; existing databases migrate in place.
 
-Stores metadata about each run:
+The schema is becoming multi-tenant ([ut-issl/capsula#1352](https://github.com/ut-issl/capsula/issues/1352)): an organization (a lab or a personal space) owns vaults (projects), vaults own runs. The tenancy migration adds the new tables next to the existing ones and attaches all data stored so far to a seeded `local` organization (id `00000000-0000-0000-0000-000000000001`), which is the only organization API v1 reads and writes.
 
-- `id` (TEXT, PRIMARY KEY): ULID identifier
-- `name` (TEXT): Human-readable name
-- `timestamp` (TIMESTAMPTZ): When the run occurred
-- `command` (TEXT): Command that was executed
-- `vault` (TEXT): Vault name
-- `project_root` (TEXT): Project root directory
-- `exit_code` (INTEGER): Exit code of the command
-- `duration_ms` (INTEGER): Duration in milliseconds
-- `stdout` (TEXT): Standard output
-- `stderr` (TEXT): Standard error
-- `created_at` (TIMESTAMPTZ): When the record was created
-- `updated_at` (TIMESTAMPTZ): When the record was last updated
+| Table | Purpose |
+|-------|---------|
+| `users`, `identities` | Accounts and the Google / GitHub identities linked to them |
+| `organizations`, `memberships`, `invitations` | Labs and personal spaces, who belongs to them with which role, invitation links. A database trigger keeps at least one owner in every active team |
+| `ssh_keys`, `auth_challenges`, `api_tokens`, `sessions` | Credentials: registered SSH public keys, login nonces, Bearer tokens (a `login` token is tied to one of the user's keys), browser sessions |
+| `vaults` | Projects within an organization (`UNIQUE (org_id, name)`). Created on first use |
+| `runs` | Run metadata. `org_id` and `vault_id` reference the vault; the legacy `vault` name column is kept in sync by a trigger for API v1 |
+| `run_outputs` | Pre/post hook outputs of a run, one row per hook invocation (`UNIQUE (org_id, run_id, phase, hook_index)`) |
+| `captured_files` | Captured files of a run. API v1 stores the content under `storage_path` on local disk, API v2 under `storage_key` in object storage |
+| `audit_logs` | Who did what in which organization |
 
-### Files Table
-
-Stores captured files:
-
-- `id` (SERIAL, PRIMARY KEY)
-- `run_id` (TEXT, FOREIGN KEY): References runs(id)
-- `file_path` (TEXT): Relative path in the run directory
-- `content` (BYTEA): File content
-- `sha256` (TEXT): SHA256 hash of content
-
-### Hooks Table
-
-Stores hook outputs:
-
-- `id` (SERIAL, PRIMARY KEY)
-- `run_id` (TEXT, FOREIGN KEY): References runs(id)
-- `phase` (TEXT): 'pre' or 'post'
-- `hook_output` (JSONB): Hook output data
+`run_outputs` and `captured_files` reference `runs` through composite foreign keys that include `org_id`, so rows below a run can never point into another organization. `runs.id` stays the primary key while API v1 exists; the unique key `(org_id, id)` becomes the primary key, and the legacy `vault` and `storage_path` columns are dropped, once API v1 is removed.
 
 ## Development
 

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT path, size, hash, storage_path, content_type\n        FROM captured_files\n        WHERE run_id = $1\n        ORDER BY path\n        ",
+  "query": "\n        SELECT path, size, hash, storage_path, content_type\n        FROM captured_files\n        WHERE run_id = $1 AND org_id = $2\n        ORDER BY path\n        ",
   "describe": {
     "columns": [
       {
@@ -61,16 +61,17 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Text",
+        "Uuid"
       ]
     },
     "nullable": [
       false,
       false,
       true,
-      false,
+      true,
       true
     ]
   },
-  "hash": "f38f557ced45f15bc7dd1092ffe3944bb30c6abd914c24bde081c92f01fe0871"
+  "hash": "703adf35640e6dfef16467cb83baee8cd9538f72e97701bb2995ab7c0ef956d7"
 }

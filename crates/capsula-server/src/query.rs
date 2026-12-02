@@ -3,10 +3,12 @@
 //! This module provides a builder for constructing dynamic SQL queries
 //! that filter runs based on metadata and hook outputs using `JSONPath` expressions.
 
+use crate::LOCAL_ORG_ID;
 use crate::models::{HookFilter, SearchRunsRequest, SortOrder};
 use chrono::{DateTime, Utc};
 use sql_json_path::JsonPath;
 use std::fmt::Write;
+use uuid::Uuid;
 
 /// Maximum length for `JSONPath` expressions (prevents denial-of-service)
 const MAX_JSONPATH_LENGTH: usize = 500;
@@ -26,7 +28,7 @@ pub enum QueryError {
 }
 
 /// Builder for constructing run search queries
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RunQueryBuilder {
     /// WHERE conditions for the runs table
     conditions: Vec<String>,
@@ -48,6 +50,7 @@ pub struct RunQueryBuilder {
 #[derive(Debug, Clone)]
 #[expect(dead_code, reason = "Some variants are reserved for future use")]
 pub enum BindValue {
+    Uuid(Uuid),
     String(String),
     I32(i32),
     I64(i64),
@@ -55,14 +58,21 @@ pub enum BindValue {
     Bool(bool),
 }
 
+impl Default for RunQueryBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RunQueryBuilder {
-    /// Create a new query builder
-    pub const fn new() -> Self {
+    /// Create a new query builder for the runs of the `local` organization,
+    /// the only one API v1 can see.
+    pub fn new() -> Self {
         Self {
-            conditions: Vec::new(),
+            conditions: vec!["r.org_id = $1".to_string()],
             hook_exists_clauses: Vec::new(),
-            bind_values: Vec::new(),
-            param_index: 1,
+            bind_values: vec![BindValue::Uuid(LOCAL_ORG_ID)],
+            param_index: 2,
             order: SortOrder::LatestFirst,
             limit: 100,
             offset: 0,
@@ -161,6 +171,7 @@ impl RunQueryBuilder {
 
         // Build the EXISTS subquery
         let mut subquery_conditions = vec![
+            "ro.org_id = r.org_id".to_string(),
             "ro.run_id = r.id".to_string(),
             format!("ro.hook_id = ${}", self.param_index),
         ];
@@ -288,7 +299,8 @@ mod tests {
     fn test_basic_query() {
         let builder = RunQueryBuilder::new().with_vault("my-project");
         let query = builder.build_query();
-        assert!(query.contains("r.vault = $1"));
+        assert!(query.contains("r.org_id = $1"));
+        assert!(query.contains("r.vault = $2"));
         assert!(query.contains("ORDER BY r.timestamp DESC"));
     }
 
@@ -332,7 +344,7 @@ mod tests {
             .expect("valid JSONPath filter should succeed");
         let query = builder.build_query();
 
-        assert!(query.contains("r.vault = $1"));
+        assert!(query.contains("r.vault = $2"));
         assert!(query.contains("r.exit_code = 0"));
         assert!(query.contains("EXISTS"));
         assert!(query.contains("ro.config"));

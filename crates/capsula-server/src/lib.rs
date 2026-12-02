@@ -73,6 +73,10 @@ const RFC5987_ATTR_CHAR: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'|')
     .remove(b'~');
 
+/// The organization that owns everything API v1 stores. Seeded by the
+/// tenancy migration; in `dev` auth mode every caller is its owner.
+pub const LOCAL_ORG_ID: uuid::Uuid = uuid::uuid!("00000000-0000-0000-0000-000000000001");
+
 #[derive(Clone)]
 pub struct AppState {
     pool: PgPool,
@@ -190,9 +194,11 @@ async fn fetch_vault_list(pool: &PgPool) -> Result<Vec<VaultInfo>, sqlx::Error> 
         r#"
         SELECT vault as name, COUNT(*) as "run_count!"
         FROM runs
+        WHERE org_id = $1
         GROUP BY vault
         ORDER BY vault
-        "#
+        "#,
+        LOCAL_ORG_ID
     )
     .fetch_all(pool)
     .await?;
@@ -223,13 +229,14 @@ async fn fetch_runs(
                    exit_code, duration_ms, stdout, stderr,
                    created_at, updated_at
             FROM runs
-            WHERE vault = $1
+            WHERE org_id = $4 AND vault = $1
             ORDER BY timestamp DESC
             LIMIT $2 OFFSET $3
             "#,
             vault,
             limit,
-            offset
+            offset,
+            LOCAL_ORG_ID
         )
         .fetch_all(pool)
         .await
@@ -241,11 +248,13 @@ async fn fetch_runs(
                    exit_code, duration_ms, stdout, stderr,
                    created_at, updated_at
             FROM runs
+            WHERE org_id = $3
             ORDER BY timestamp DESC
             LIMIT $1 OFFSET $2
             "#,
             limit,
-            offset
+            offset,
+            LOCAL_ORG_ID
         )
         .fetch_all(pool)
         .await
@@ -259,9 +268,10 @@ async fn count_runs(pool: &PgPool, vault: Option<&str>) -> Result<i64, sqlx::Err
             r#"
             SELECT COUNT(*)::bigint
             FROM runs
-            WHERE vault = $1
+            WHERE org_id = $2 AND vault = $1
             "#,
-            vault
+            vault,
+            LOCAL_ORG_ID
         )
         .fetch_one(pool)
         .await
@@ -271,7 +281,9 @@ async fn count_runs(pool: &PgPool, vault: Option<&str>) -> Result<i64, sqlx::Err
             r#"
             SELECT COUNT(*)::bigint
             FROM runs
-            "#
+            WHERE org_id = $1
+            "#,
+            LOCAL_ORG_ID
         )
         .fetch_one(pool)
         .await
@@ -290,9 +302,10 @@ async fn fetch_run_by_id(pool: &PgPool, id: &str) -> Result<Option<models::Run>,
                exit_code, duration_ms, stdout, stderr,
                created_at, updated_at
         FROM runs
-        WHERE id = $1
+        WHERE id = $1 AND org_id = $2
         "#,
-        id
+        id,
+        LOCAL_ORG_ID
     )
     .fetch_optional(pool)
     .await
@@ -386,10 +399,11 @@ async fn run_detail_page(
         r#"
         SELECT phase, hook_index, hook_id, config, output, success, error, failure_reason
         FROM run_outputs
-        WHERE run_id = $1
+        WHERE run_id = $1 AND org_id = $2
         ORDER BY phase, hook_index
         "#,
-        id
+        id,
+        LOCAL_ORG_ID
     )
     .fetch_all(&state.pool)
     .await;
@@ -447,16 +461,22 @@ async fn run_detail_page(
 }
 
 async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
-    match sqlx::query("SELECT 1").fetch_one(&state.pool).await {
-        Ok(_) => Json(json!({
-            "status": "ok",
-            "database": "connected"
-        })),
-        Err(e) => Json(json!({
-            "status": "error",
-            "database": "disconnected",
-            "error": e.to_string()
-        })),
+    database_health(&state.pool).await
+}
+
+async fn database_health(pool: &PgPool) -> (StatusCode, Json<serde_json::Value>) {
+    match sqlx::query("SELECT 1").fetch_one(pool).await {
+        Ok(_) => (
+            StatusCode::OK,
+            Json(json!({ "status": "ok", "database": "connected" })),
+        ),
+        Err(error) => {
+            warn!(%error, "database health check failed");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "status": "error", "database": "disconnected" })),
+            )
+        }
     }
 }
 
@@ -491,10 +511,11 @@ async fn get_vault_info(
         r#"
         SELECT vault as name, COUNT(*) as "run_count!"
         FROM runs
-        WHERE vault = $1
+        WHERE vault = $1 AND org_id = $2
         GROUP BY vault
         "#,
-        name
+        name,
+        LOCAL_ORG_ID
     )
     .fetch_optional(&state.pool)
     .await;
@@ -609,6 +630,7 @@ async fn search_runs(
         let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
         for value in bind_values {
             query = match value {
+                query::BindValue::Uuid(u) => query.bind(*u),
                 query::BindValue::String(s) => query.bind(s.clone()),
                 query::BindValue::I32(i) => query.bind(*i),
                 query::BindValue::I64(i) => query.bind(*i),
@@ -633,6 +655,7 @@ async fn search_runs(
         let mut query = sqlx::query_as::<_, models::Run>(sqlx::AssertSqlSafe(query_sql));
         for value in bind_values {
             query = match value {
+                query::BindValue::Uuid(u) => query.bind(*u),
                 query::BindValue::String(s) => query.bind(s.clone()),
                 query::BindValue::I32(i) => query.bind(*i),
                 query::BindValue::I64(i) => query.bind(*i),
@@ -666,9 +689,10 @@ async fn search_runs(
         let files = if include_files {
             match sqlx::query_as::<_, models::CapturedFile>(
                 "SELECT path, size, hash, storage_path, content_type \
-                 FROM captured_files WHERE run_id = $1 ORDER BY path",
+                 FROM captured_files WHERE run_id = $1 AND org_id = $2 ORDER BY path",
             )
             .bind(&run.id)
+            .bind(LOCAL_ORG_ID)
             .fetch_all(&state.pool)
             .await
             {
@@ -695,9 +719,10 @@ async fn search_runs(
         let (pre_run_hooks, post_run_hooks) = if include_hooks {
             match sqlx::query_as::<_, models::RunOutputRow>(
                 "SELECT phase, hook_index, hook_id, config, output, success, error, failure_reason \
-                 FROM run_outputs WHERE run_id = $1 ORDER BY phase, hook_index",
+                 FROM run_outputs WHERE run_id = $1 AND org_id = $2 ORDER BY phase, hook_index",
             )
             .bind(&run.id)
+            .bind(LOCAL_ORG_ID)
             .fetch_all(&state.pool)
             .await
             {
@@ -831,10 +856,11 @@ async fn fetch_run_files(
         r#"
         SELECT path, size, hash, storage_path, content_type
         FROM captured_files
-        WHERE run_id = $1
+        WHERE run_id = $1 AND org_id = $2
         ORDER BY path
         "#,
-        id
+        id,
+        LOCAL_ORG_ID
     )
     .fetch_all(pool)
     .await
@@ -855,10 +881,11 @@ async fn get_run(State(state): State<AppState>, Path(id): Path<String>) -> impl 
                 r#"
                 SELECT phase, hook_index, hook_id, config, output, success, error, failure_reason
                 FROM run_outputs
-                WHERE run_id = $1
+                WHERE run_id = $1 AND org_id = $2
                 ORDER BY phase, hook_index
                 "#,
-                id
+                id,
+                LOCAL_ORG_ID
             )
             .fetch_all(&state.pool)
             .await;
@@ -1349,10 +1376,11 @@ async fn download_file(
         r#"
         SELECT storage_path, content_type, path as file_path
         FROM captured_files
-        WHERE run_id = $1 AND path = $2
+        WHERE run_id = $1 AND path = $2 AND org_id = $3
         "#,
         run_id,
-        file_path
+        file_path,
+        LOCAL_ORG_ID
     )
     .fetch_optional(&state.pool)
     .await
@@ -1366,19 +1394,26 @@ async fn download_file(
         return Err(StatusCode::NOT_FOUND);
     };
 
-    // Read the file from storage
-    let file_data = tokio::fs::read(&record.storage_path).await.map_err(|e| {
-        error!(
-            "Failed to read file from storage {}: {}",
-            record.storage_path, e
+    // Files uploaded through API v2 live in object storage and are served by
+    // the v2 download endpoint only.
+    let Some(storage_path) = record.storage_path else {
+        info!(
+            "File is not on local storage: run_id={}, path={}",
+            run_id, file_path
         );
+        return Err(StatusCode::NOT_FOUND);
+    };
+
+    // Read the file from storage
+    let file_data = tokio::fs::read(&storage_path).await.map_err(|e| {
+        error!("Failed to read file from storage {}: {}", storage_path, e);
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
 
     info!(
         "Successfully read file: {} bytes from {}",
         file_data.len(),
-        record.storage_path
+        storage_path
     );
 
     // Determine content type (use stored value or guess from filename)
@@ -1450,19 +1485,16 @@ fn sanitize_relative_path(candidate: &str) -> Result<String, &'static str> {
     // when `std::path` parses on Windows, so drive letters are detected
     // explicitly below rather than relying on the path parser alone.
     let normalized = candidate.replace('\\', "/");
-    let first_segment = normalized.split('/').next().unwrap_or("");
-    let mut first_chars = first_segment.chars();
-    if first_chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && first_chars.next() == Some(':')
-    {
-        return Err("path must be relative");
-    }
-
     let mut out = String::with_capacity(normalized.len());
     for component in StdPath::new(&normalized).components() {
         match component {
             Component::Normal(seg) => {
                 let seg = seg.to_str().ok_or("path contains invalid UTF-8")?;
+                if out.is_empty()
+                    && matches!(seg.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+                {
+                    return Err("path must be relative");
+                }
                 if !out.is_empty() {
                     out.push('/');
                 }
@@ -1482,7 +1514,26 @@ fn sanitize_relative_path(candidate: &str) -> Result<String, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{content_disposition_inline, sanitize_relative_path};
+    use super::{
+        IntoResponse, Json, PgPool, StatusCode, content_disposition_inline, database_health, json,
+        sanitize_relative_path,
+    };
+
+    #[tokio::test]
+    async fn health_reports_unavailable_when_the_database_pool_is_closed() {
+        let pool = PgPool::connect_lazy("postgresql://localhost/capsula").unwrap();
+        pool.close().await;
+        let response = database_health(&pool).await.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            json!({"status": "error", "database": "disconnected"})
+        );
+        let _: fn(serde_json::Value) -> Json<serde_json::Value> = Json;
+    }
 
     #[test]
     fn sanitize_rejects_absolute_paths() {
@@ -1501,6 +1552,7 @@ mod tests {
     fn sanitize_rejects_drive_prefix_and_nul() {
         assert!(sanitize_relative_path("C:\\Users").is_err());
         assert!(sanitize_relative_path("d:/foo").is_err());
+        assert!(sanitize_relative_path("./d:/foo").is_err());
         assert!(sanitize_relative_path("foo\0bar").is_err());
         assert!(sanitize_relative_path("").is_err());
     }

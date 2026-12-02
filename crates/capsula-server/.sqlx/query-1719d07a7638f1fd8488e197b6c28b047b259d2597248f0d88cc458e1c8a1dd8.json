@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT vault as name, COUNT(*) as \"run_count!\"\n        FROM runs\n        GROUP BY vault\n        ORDER BY vault\n        ",
+  "query": "\n        SELECT vault as name, COUNT(*) as \"run_count!\"\n        FROM runs\n        WHERE vault = $1 AND org_id = $2\n        GROUP BY vault\n        ",
   "describe": {
     "columns": [
       {
@@ -22,12 +22,15 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
     },
     "nullable": [
       false,
       null
     ]
   },
-  "hash": "59181e58fa315b4454e5629f30356607aa515590ecc9e1283a7d45dea3c9bfa0"
+  "hash": "1719d07a7638f1fd8488e197b6c28b047b259d2597248f0d88cc458e1c8a1dd8"
 }
