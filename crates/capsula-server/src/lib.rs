@@ -79,6 +79,7 @@ pub struct AppState {
     storage_path: PathBuf,
 }
 
+pub mod config;
 mod models;
 mod query;
 pub mod storage;
@@ -125,6 +126,12 @@ pub async fn create_pool(database_url: &str, max_connections: u32) -> Result<PgP
         .acquire_timeout(std::time::Duration::from_secs(3))
         .connect(database_url)
         .await
+}
+
+/// The embedded database migrations.
+#[must_use]
+pub fn migrator() -> sqlx::migrate::Migrator {
+    sqlx::migrate!("./migrations")
 }
 
 pub fn build_app(pool: PgPool, storage_path: PathBuf, max_body_size: usize) -> Router {

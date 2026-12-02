@@ -85,10 +85,10 @@ dotenvx run -f .env.server -- cargo run -p capsula-server -- \
 
 ## Command Line Options
 
-You can view all available options with `--help`:
+You can view all available options with `--help` (`-h` for the short form):
 
 ```bash
-cargo run -p capsula-server -- --help
+cargo run -p capsula-server -- -h
 ```
 
 ```
@@ -101,16 +101,34 @@ Options:
           Host to bind to [env: CAPSULA_HOST=] [default: 127.0.0.1]
   -p, --port <PORT>
           Port to bind to [env: CAPSULA_PORT=] [default: 8500]
+      --public-url <PUBLIC_URL>
+          Public base URL of this server, used for OAuth callbacks and absolute links (for example `https://capsula.example.com`). Required with `--auth-mode oidc` [env: CAPSULA_PUBLIC_URL=]
   -d, --database-url <DATABASE_URL>
-          PostgreSQL connection string [env: DATABASE_URL=]
-  -s, --storage-path <STORAGE_PATH>
-          Storage directory for captured files [env: STORAGE_PATH=] [default: ./storage]
+          PostgreSQL connection string [env: DATABASE_URL]
       --max-connections <MAX_CONNECTIONS>
           Maximum database connections [env: CAPSULA_MAX_CONNECTIONS=] [default: 5]
+  -s, --storage-path <STORAGE_PATH>
+          Storage directory for files uploaded through API v1 [env: STORAGE_PATH=] [default: ./storage]
+      --storage-url <STORAGE_URL>
+          Object storage for files uploaded through API v2: `s3://bucket[/prefix]` (settings from the `AWS_*` environment variables) or `file:///path` (development and tests only) [env: CAPSULA_STORAGE_URL=]
+      --auth-mode <AUTH_MODE>
+          How callers are authenticated [env: CAPSULA_AUTH_MODE=] [default: dev] [possible values: dev, oidc]
+      --oidc-issuer-url <OIDC_ISSUER_URL>
+          OIDC issuer URL for browser login (for example `https://accounts.google.com`) [env: CAPSULA_OIDC_ISSUER_URL=]
+      --oidc-client-id <OIDC_CLIENT_ID>
+          OIDC client id [env: CAPSULA_OIDC_CLIENT_ID=]
+      --oidc-client-secret <OIDC_CLIENT_SECRET>
+          OIDC client secret [env: CAPSULA_OIDC_CLIENT_SECRET]
+      --github-client-id <GITHUB_CLIENT_ID>
+          GitHub OAuth App client id [env: CAPSULA_GITHUB_CLIENT_ID=]
+      --github-client-secret <GITHUB_CLIENT_SECRET>
+          GitHub OAuth App client secret [env: CAPSULA_GITHUB_CLIENT_SECRET]
   -l, --log-level <LOG_LEVEL>
           Log level (error, warn, info, debug, trace) [env: RUST_LOG=] [default: info]
+      --max-body-size <MAX_BODY_SIZE>
+          Maximum body size for uploads in bytes (default: 100MB) [env: CAPSULA_MAX_BODY_SIZE=] [default: 104857600]
   -h, --help
-          Print help
+          Print help (see more with '--help')
   -V, --version
           Print version
 ```
@@ -127,11 +145,21 @@ The server can be configured via **command-line flags** or **environment variabl
 |----------|-------|---------------------|---------|-------------|
 | `--host` | `-H` | `CAPSULA_HOST` | `127.0.0.1` | Host to bind to |
 | `--port` | `-p` | `CAPSULA_PORT` | `8500` | Port to bind to |
+| `--public-url` | | `CAPSULA_PUBLIC_URL` | (none) | Public base URL of the server (`https://capsula.example.com`), used for OAuth callbacks and absolute links. Required with `--auth-mode oidc` |
 | `--database-url` | `-d` | `DATABASE_URL` | (required) | PostgreSQL connection string |
-| `--storage-path` | `-s` | `STORAGE_PATH` | `./storage` | Directory for file storage |
-| `--max-connections` | | `CAPSULA_MAX_CONNECTIONS` | `5` | Database connection pool size |
+| `--max-connections` | | `CAPSULA_MAX_CONNECTIONS` | `5` | Database connection pool size (at least 1) |
+| `--storage-path` | `-s` | `STORAGE_PATH` | `./storage` | Directory for files uploaded through API v1 |
+| `--storage-url` | | `CAPSULA_STORAGE_URL` | (none) | Object storage for files uploaded through API v2: `s3://bucket[/prefix]` or `file:///path` (development and tests only). See [Object Storage](#object-storage) |
+| `--auth-mode` | | `CAPSULA_AUTH_MODE` | `dev` | `dev` (no authentication, today's behavior) or `oidc` (browser login + Bearer tokens; not available yet, the server refuses to start) |
+| `--oidc-issuer-url` | | `CAPSULA_OIDC_ISSUER_URL` | (none) | OIDC issuer for browser login, for example `https://accounts.google.com`. Set together with the OIDC client id and secret |
+| `--oidc-client-id` | | `CAPSULA_OIDC_CLIENT_ID` | (none) | OIDC client id |
+| `--oidc-client-secret` | | `CAPSULA_OIDC_CLIENT_SECRET` | (none) | OIDC client secret |
+| `--github-client-id` | | `CAPSULA_GITHUB_CLIENT_ID` | (none) | GitHub OAuth App client id. Set together with the secret |
+| `--github-client-secret` | | `CAPSULA_GITHUB_CLIENT_SECRET` | (none) | GitHub OAuth App client secret |
 | `--log-level` | `-l` | `RUST_LOG` | `info` | Logging level |
 | `--max-body-size` | | `CAPSULA_MAX_BODY_SIZE` | `104857600` | Maximum upload body size in bytes (default: 100MB) |
+
+The options for API v2 (`--storage-url`, `--auth-mode`, `--public-url` and the identity providers) are parsed and validated ahead of the multi-tenant server ([ut-issl/capsula#1352](https://github.com/ut-issl/capsula/issues/1352)); the current API v1 only uses `--storage-path`. In `oidc` mode `--public-url` and at least one identity provider (all three `CAPSULA_OIDC_*` variables, or both `CAPSULA_GITHUB_*` variables) are required, and a partially configured provider is rejected in every mode. Secrets are never printed: `--help` hides their values and the `Debug` output of the configuration redacts them.
 
 ### Configuration Examples
 
@@ -170,7 +198,7 @@ capsula-server --port 9000  # Will use port 9000, not 8080
 
 ## Object Storage
 
-Captured files are stored in an object store through the [`object_store`](https://docs.rs/object_store) crate. The backend is selected by a URL (`CAPSULA_STORAGE_URL` once the server configuration lands in the SaaS MVP work; see `src/storage.rs`):
+Captured files are stored in an object store through the [`object_store`](https://docs.rs/object_store) crate. The backend is selected by `CAPSULA_STORAGE_URL` / `--storage-url`. API v1 keeps writing to `STORAGE_PATH`; the object store is used by API v2, which is added behind a flag in later changes:
 
 | URL | Backend | Use |
 |-----|---------|-----|
