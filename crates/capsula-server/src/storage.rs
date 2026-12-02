@@ -22,7 +22,7 @@ use object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey};
 use object_store::local::LocalFileSystem;
 use object_store::path::Path as ObjectPath;
 use object_store::prefix::PrefixStore;
-use object_store::{ObjectStore, ObjectStoreExt, ObjectStoreScheme, PutPayload, WriteMultipart};
+use object_store::{ObjectStore, ObjectStoreExt, PutPayload, WriteMultipart};
 use std::path::PathBuf;
 use std::sync::Arc;
 use url::Url;
@@ -32,12 +32,12 @@ use url::Url;
 pub enum StorageError {
     /// The storage URL uses a scheme other than `s3` or `file`.
     #[error(
-        "unsupported storage URL `{url}`: use `s3://bucket[/prefix]` or `file:///absolute/path`"
+        "unsupported storage URL scheme: use `s3://bucket[/prefix]` or `file:///absolute/path`"
     )]
-    UnsupportedScheme { url: Url },
+    UnsupportedScheme,
     /// The storage URL has the right scheme but cannot be used.
-    #[error("invalid storage URL `{url}`: {reason}")]
-    InvalidUrl { url: Url, reason: String },
+    #[error("invalid storage URL: {reason}")]
+    InvalidUrl { reason: String },
     /// A storage option has a key the backend does not know.
     #[error("unknown storage option `{key}`")]
     UnknownOption { key: String },
@@ -114,31 +114,23 @@ impl Storage {
         K: AsRef<str>,
         V: Into<String>,
     {
-        let (scheme, prefix) = ObjectStoreScheme::parse(url)
-            .map_err(|_| StorageError::UnsupportedScheme { url: url.clone() })?;
-
-        let store: Arc<dyn ObjectStore> = match scheme {
-            ObjectStoreScheme::Local => {
+        let store: Arc<dyn ObjectStore> = match validate_storage_url(url)? {
+            StorageLocation::Local(path) => {
                 if let Some((key, _)) = options.into_iter().next() {
                     return Err(StorageError::InvalidUrl {
-                        url: url.clone(),
                         reason: format!(
                             "option `{}` is not applicable to file:// storage",
                             key.as_ref()
                         ),
                     });
                 }
-                let path = url.to_file_path().map_err(|()| StorageError::InvalidUrl {
-                    url: url.clone(),
-                    reason: "file:// URLs must name an absolute local path".to_owned(),
-                })?;
                 std::fs::create_dir_all(&path).map_err(|source| StorageError::CreateDirectory {
                     path: path.clone(),
                     source,
                 })?;
                 Arc::new(LocalFileSystem::new_with_prefix(&path)?)
             }
-            ObjectStoreScheme::AmazonS3 => {
+            StorageLocation::S3(prefix) => {
                 let mut builder = AmazonS3Builder::from_env().with_url(url.as_str());
                 for (key, value) in options {
                     let config_key: AmazonS3ConfigKey =
@@ -156,7 +148,6 @@ impl Storage {
                     Arc::new(PrefixStore::new(s3, prefix))
                 }
             }
-            _ => return Err(StorageError::UnsupportedScheme { url: url.clone() }),
         };
 
         Ok(Self {
@@ -184,31 +175,43 @@ impl Storage {
     /// Store the content of `stream` under `key` without buffering it in memory.
     ///
     /// Returns the number of bytes written. The upload is aborted when the
-    /// stream yields an error, and no object is left behind.
+    /// stream yields an error, leaving any existing object unchanged.
     pub async fn put_stream<S>(&self, key: &str, stream: S) -> Result<u64, StorageError>
     where
         S: Stream<Item = Result<Bytes, std::io::Error>>,
     {
         let location = parse_key(key)?;
-        let upload = self.store.put_multipart(&location).await?;
-        let mut writer = WriteMultipart::new(upload);
-        let mut written: u64 = 0;
+        let stream = stream.try_filter(|chunk| futures::future::ready(!chunk.is_empty()));
         let mut stream = std::pin::pin!(stream);
-        while let Some(chunk) = stream.next().await {
-            let chunk = match chunk {
-                Ok(chunk) => chunk,
-                Err(e) => {
-                    // Best effort: the caller already gets the read error.
-                    let _ = writer.abort().await;
-                    return Err(StorageError::Read(e));
+        let Some(first) = stream.try_next().await? else {
+            self.store.put(&location, Bytes::new().into()).await?;
+            return Ok(0);
+        };
+
+        let upload = self.store.put_multipart(&location).await?;
+        let mut writer = WriteMultipart::new_with_chunk_size(upload, PART_SIZE);
+        let mut written = 0;
+        let result = async {
+            let mut chunk = first;
+            loop {
+                written += chunk.len() as u64;
+                while !chunk.is_empty() {
+                    writer.wait_for_capacity(MAX_CONCURRENT_PARTS).await?;
+                    writer.put(chunk.split_to(chunk.len().min(PART_SIZE)));
                 }
-            };
-            written += chunk.len() as u64;
-            if let Err(e) = writer.wait_for_capacity(MAX_CONCURRENT_PARTS).await {
-                let _ = writer.abort().await;
-                return Err(e.into());
+                let Some(next) = stream.try_next().await? else {
+                    break;
+                };
+                chunk = next;
             }
-            writer.put(chunk);
+            writer.wait_for_capacity(MAX_CONCURRENT_PARTS).await?;
+            Ok::<_, StorageError>(())
+        }
+        .await;
+
+        if let Err(error) = result {
+            let _ = writer.abort().await;
+            return Err(error);
         }
         writer.finish().await?;
         Ok(written)
@@ -247,6 +250,44 @@ impl Storage {
     }
 }
 
+pub(crate) enum StorageLocation {
+    Local(PathBuf),
+    S3(ObjectPath),
+}
+
+pub(crate) fn validate_storage_url(url: &Url) -> Result<StorageLocation, StorageError> {
+    let invalid = |reason: &str| StorageError::InvalidUrl {
+        reason: reason.to_owned(),
+    };
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid(
+            "credentials, queries and fragments are unsupported",
+        ));
+    }
+
+    match url.scheme() {
+        "file" => url
+            .to_file_path()
+            .map(StorageLocation::Local)
+            .map_err(|()| invalid("file:// URLs must name an absolute local path")),
+        "s3" => {
+            if url.host_str().is_none() || url.port().is_some() {
+                return Err(invalid("s3:// URLs must name a bucket without a port"));
+            }
+            ObjectPath::from_url_path(url.path())
+                .map(StorageLocation::S3)
+                .map_err(|_| invalid("the S3 prefix is invalid"))
+        }
+        _ => Err(StorageError::UnsupportedScheme),
+    }
+}
+
+const PART_SIZE: usize = 5 * 1024 * 1024;
+
 /// Upper bound on in-flight parts of a streaming upload; bounds memory use.
 const MAX_CONCURRENT_PARTS: usize = 4;
 
@@ -271,7 +312,7 @@ mod tests {
             assert!(
                 matches!(
                     Storage::from_url(&url),
-                    Err(StorageError::UnsupportedScheme { .. })
+                    Err(StorageError::UnsupportedScheme)
                 ),
                 "{url} should be rejected"
             );

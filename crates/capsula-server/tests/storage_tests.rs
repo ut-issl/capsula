@@ -127,6 +127,24 @@ async fn put_stream_roundtrip(storage: &Storage) {
     assert_eq!(&content[8000..], &[3u8; 100]);
 }
 
+async fn put_stream_handles_empty_objects_and_large_chunks(storage: &Storage) {
+    let key = "stream-edge-cases";
+    let contents = Bytes::from(vec![b'x'; 11 * 1024 * 1024]);
+    let written = storage
+        .put_stream(key, futures::stream::iter([Ok(contents.clone())]))
+        .await
+        .unwrap();
+    assert_eq!(written, contents.len() as u64);
+    assert_eq!(read_all(storage, key).await.unwrap().1, contents.as_ref());
+
+    let written = storage
+        .put_stream(key, futures::stream::iter([Ok(Bytes::new())]))
+        .await
+        .unwrap();
+    assert_eq!(written, 0);
+    assert_eq!(read_all(storage, key).await, Some((0, vec![])));
+}
+
 async fn put_stream_error_leaves_no_object(storage: &Storage) {
     let key = "org-b/sha256/ff/ff/broken";
     let chunks = vec![
@@ -139,6 +157,23 @@ async fn put_stream_error_leaves_no_object(storage: &Storage) {
         .unwrap_err();
     assert!(matches!(err, StorageError::Read(_)), "{err}");
     assert!(!storage.exists(key).await.unwrap());
+
+    storage
+        .put(key, Bytes::from_static(b"original"))
+        .await
+        .unwrap();
+    let chunks = [
+        Ok(Bytes::from(vec![0; 6 * 1024 * 1024])),
+        Err(std::io::Error::other("client went away")),
+    ];
+    assert!(matches!(
+        storage.put_stream(key, futures::stream::iter(chunks)).await,
+        Err(StorageError::Read(_))
+    ));
+    assert_eq!(
+        read_all(storage, key).await,
+        Some((8, b"original".to_vec()))
+    );
 }
 
 async fn rejects_bad_keys(storage: &Storage) {
@@ -162,6 +197,7 @@ async fn file_backend_put_stream() {
     let dir = tempfile::tempdir().unwrap();
     let storage = file_storage(&dir);
     put_stream_roundtrip(&storage).await;
+    put_stream_handles_empty_objects_and_large_chunks(&storage).await;
     put_stream_error_leaves_no_object(&storage).await;
 }
 
@@ -196,6 +232,7 @@ async fn s3_backend_put_stream() {
     let s3 = S3Service::start().await;
     let storage = s3.storage(&format!("s3://{BUCKET}"));
     put_stream_roundtrip(&storage).await;
+    put_stream_handles_empty_objects_and_large_chunks(&storage).await;
     put_stream_error_leaves_no_object(&storage).await;
 }
 
