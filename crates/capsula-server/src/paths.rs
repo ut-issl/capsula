@@ -67,19 +67,16 @@ pub fn sanitize_relative_path(candidate: &str) -> Result<String, &'static str> {
     // when `std::path` parses on Windows, so drive letters are detected
     // explicitly below rather than relying on the path parser alone.
     let normalized = candidate.replace('\\', "/");
-    let first_segment = normalized.split('/').next().unwrap_or("");
-    let mut first_chars = first_segment.chars();
-    if first_chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && first_chars.next() == Some(':')
-    {
-        return Err("path must be relative");
-    }
-
     let mut out = String::with_capacity(normalized.len());
     for component in Path::new(&normalized).components() {
         match component {
             Component::Normal(seg) => {
                 let seg = seg.to_str().ok_or("path contains invalid UTF-8")?;
+                if out.is_empty()
+                    && matches!(seg.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+                {
+                    return Err("path must be relative");
+                }
                 if !out.is_empty() {
                     out.push('/');
                 }
@@ -118,6 +115,7 @@ mod tests {
     fn sanitize_rejects_drive_prefix_and_nul() {
         assert!(sanitize_relative_path("C:\\Users").is_err());
         assert!(sanitize_relative_path("d:/foo").is_err());
+        assert!(sanitize_relative_path("./d:/foo").is_err());
         assert!(sanitize_relative_path("foo\0bar").is_err());
         assert!(sanitize_relative_path("").is_err());
     }

@@ -65,12 +65,15 @@ pub async fn find_redeemable(
     sqlx::query_as!(
         Invitation,
         r#"
-        SELECT id, org_id, created_by, expires_at, max_uses, uses, revoked_at, created_at
-        FROM invitations
-        WHERE code_hash = $1
-          AND revoked_at IS NULL
-          AND expires_at > NOW()
-          AND (max_uses IS NULL OR uses < max_uses)
+        SELECT i.id, i.org_id, i.created_by, i.expires_at, i.max_uses, i.uses,
+               i.revoked_at, i.created_at
+        FROM invitations i
+        JOIN organizations o ON o.id = i.org_id
+        WHERE i.code_hash = $1
+          AND o.deleted_at IS NULL
+          AND i.revoked_at IS NULL
+          AND i.expires_at > clock_timestamp()
+          AND (i.max_uses IS NULL OR i.uses < i.max_uses)
         "#,
         code_hash
     )
@@ -78,18 +81,23 @@ pub async fn find_redeemable(
     .await
 }
 
-/// Count one use of the invitation. Checks the limits again atomically, so
-/// two concurrent acceptances cannot exceed `max_uses`. Returns whether the
-/// use was counted.
+/// Count one use of a redeemable invitation and return whether it was counted.
+///
+/// The limits are checked atomically. Add the membership in the same
+/// transaction so a failed join leaves the use count unchanged.
 pub async fn redeem(exec: impl PgExecutor<'_>, org_id: Uuid, id: Uuid) -> sqlx::Result<bool> {
     let result = sqlx::query!(
         r#"
-        UPDATE invitations
-        SET uses = uses + 1
-        WHERE id = $1 AND org_id = $2
-          AND revoked_at IS NULL
-          AND expires_at > NOW()
-          AND (max_uses IS NULL OR uses < max_uses)
+        WITH active_org AS MATERIALIZED (
+            SELECT id FROM organizations WHERE id = $2 AND deleted_at IS NULL FOR SHARE
+        )
+        UPDATE invitations i
+        SET uses = i.uses + 1
+        FROM active_org
+        WHERE i.id = $1 AND i.org_id = active_org.id
+          AND i.revoked_at IS NULL
+          AND i.expires_at > clock_timestamp()
+          AND (i.max_uses IS NULL OR i.uses < i.max_uses)
         "#,
         id,
         org_id
@@ -243,6 +251,27 @@ mod tests {
                 .sum::<i32>(),
             5
         );
+    }
+
+    #[tokio::test]
+    async fn redemption_locks_out_competing_uses_and_soft_deleted_organizations() {
+        let pool = test_pool().await;
+        let f = seed(&pool).await;
+        assert!(redeem(&pool, f.lab, f.two_uses.id).await.unwrap());
+        let (a, b) = tokio::join!(
+            redeem(&pool, f.lab, f.two_uses.id),
+            redeem(&pool, f.lab, f.two_uses.id),
+        );
+        assert_ne!(a.unwrap(), b.unwrap());
+
+        assert!(orgs::soft_delete(&pool, f.lab).await.unwrap());
+        assert!(
+            find_redeemable(&pool, "hash-unlimited")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!redeem(&pool, f.lab, f.unlimited.id).await.unwrap());
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, user_id, kind, ssh_key_id, name, prefix, last_used_at, expires_at,\n               revoked_at, created_at\n        FROM api_tokens\n        WHERE user_id = $1 AND revoked_at IS NULL\n        ORDER BY created_at DESC\n        ",
+  "query": "\n        SELECT id, user_id, kind, ssh_key_id, name, prefix, last_used_at, expires_at,\n               revoked_at, created_at\n        FROM api_tokens\n        WHERE token_hash = $1\n          AND revoked_at IS NULL\n          AND (expires_at IS NULL OR expires_at > clock_timestamp())\n        ",
   "describe": {
     "columns": [
       {
@@ -116,7 +116,7 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Text"
       ]
     },
     "nullable": [
@@ -132,5 +132,5 @@
       false
     ]
   },
-  "hash": "a4e10f0cf3733b14a5d96718d338f62ad4738007380bb0aa646f97e1eda62e99"
+  "hash": "ffa7e9a45d38bbb1753b7f59cd0d219203806c4ea868e2786976e6c65e4fdf85"
 }

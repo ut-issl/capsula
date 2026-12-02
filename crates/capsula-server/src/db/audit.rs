@@ -61,6 +61,7 @@ pub async fn list(
     limit: i64,
     offset: i64,
 ) -> sqlx::Result<Vec<AuditEntry>> {
+    let (limit, offset) = super::clamp_page(limit, offset);
     sqlx::query_as!(
         AuditEntry,
         r#"

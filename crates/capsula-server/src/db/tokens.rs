@@ -135,7 +135,7 @@ pub async fn find_active_by_hash(
         FROM api_tokens
         WHERE token_hash = $1
           AND revoked_at IS NULL
-          AND (expires_at IS NULL OR expires_at > NOW())
+          AND (expires_at IS NULL OR expires_at > clock_timestamp())
         "#,
         token_hash
     )
@@ -145,8 +145,9 @@ pub async fn find_active_by_hash(
     .transpose()
 }
 
-/// Record a use of the token and, for tokens whose lifetime is extended on
-/// use, push the expiry to `extend_to`. Returns whether the token exists.
+/// Record use of an active token and optionally extend an existing expiry.
+/// Earlier uses cannot move either timestamp backwards. Returns whether the
+/// token was active when updated.
 pub async fn touch(
     exec: impl PgExecutor<'_>,
     id: Uuid,
@@ -156,9 +157,11 @@ pub async fn touch(
     let result = sqlx::query!(
         r#"
         UPDATE api_tokens
-        SET last_used_at = $2,
-            expires_at = COALESCE($3, expires_at)
+        SET last_used_at = GREATEST(last_used_at, $2),
+            expires_at = CASE WHEN expires_at IS NOT NULL THEN GREATEST(expires_at, $3) END
         WHERE id = $1
+          AND revoked_at IS NULL
+          AND (expires_at IS NULL OR expires_at > clock_timestamp())
         "#,
         id,
         used_at,
@@ -182,7 +185,7 @@ pub async fn list_for_user(
                revoked_at, created_at
         FROM api_tokens
         WHERE user_id = $1 AND revoked_at IS NULL
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, id DESC
         "#,
         user_id
     )
@@ -193,7 +196,7 @@ pub async fn list_for_user(
     .collect()
 }
 
-/// Revoke one of the user's tokens. Returns whether a live token of this user
+/// Revoke one of the user's tokens. Returns whether an unrevoked token of this user
 /// was revoked; another user's token is never touched.
 pub async fn revoke(exec: impl PgExecutor<'_>, user_id: Uuid, id: Uuid) -> sqlx::Result<bool> {
     let result = sqlx::query!(
@@ -286,7 +289,18 @@ mod tests {
         // Touch extends the expiry when asked and records the use.
         let later = now + Duration::days(60);
         assert!(touch(&pool, fresh.id, now, Some(later)).await.unwrap());
-        assert!(touch(&pool, ci.id, now, None).await.unwrap());
+        assert!(
+            touch(
+                &pool,
+                fresh.id,
+                now - Duration::seconds(1),
+                Some(later - Duration::days(1))
+            )
+            .await
+            .unwrap()
+        );
+        assert!(touch(&pool, ci.id, now, Some(later)).await.unwrap());
+        assert!(!touch(&pool, expired.id, now, Some(later)).await.unwrap());
         assert!(!touch(&pool, Uuid::new_v4(), now, None).await.unwrap());
 
         let listed = list_for_user(&pool, alice.id).await.unwrap();
@@ -305,7 +319,7 @@ mod tests {
         assert!(!revoke(&pool, alice.id, ci.id).await.unwrap());
         assert_eq!(find_active_by_hash(&pool, "hash-ci").await.unwrap(), None);
         assert_eq!(list_for_user(&pool, alice.id).await.unwrap().len(), 2);
-        let _ = expired;
+        assert!(!touch(&pool, ci.id, now, Some(later)).await.unwrap());
     }
 
     #[tokio::test]
@@ -324,21 +338,49 @@ mod tests {
         )
         .await
         .unwrap();
-        let login = create(
+        let login = NewToken {
+            user_id: alice.id,
+            kind: TokenKind::Login,
+            ssh_key_id: Some(key.id),
+            name: "capsula login",
+            prefix: "cap_login",
+            token_hash: "hash-login",
+            expires_at: Some(Utc::now() + Duration::days(30)),
+        };
+        let (bob, _) = user_with_org(&pool, "bob").await;
+        let err = create(
             &pool,
             &NewToken {
-                user_id: alice.id,
-                kind: TokenKind::Login,
-                ssh_key_id: Some(key.id),
-                name: "capsula login",
-                prefix: "cap_login",
-                token_hash: "hash-login",
-                expires_at: Some(Utc::now() + Duration::days(30)),
+                user_id: bob.id,
+                ..login
             },
         )
         .await
-        .unwrap();
-        assert_eq!(login.kind, TokenKind::Login);
+        .unwrap_err();
+        assert!(is_foreign_key_violation(&err), "{err}");
+        for invalid in [
+            NewToken {
+                ssh_key_id: None,
+                ..login
+            },
+            NewToken {
+                expires_at: None,
+                ..login
+            },
+            NewToken {
+                kind: TokenKind::Manual,
+                ..login
+            },
+        ] {
+            let err = create(&pool, &invalid).await.unwrap_err();
+            assert!(
+                matches!(err, sqlx::Error::Database(ref e)
+                if e.constraint() == Some("api_tokens_kind_credentials_check")),
+                "{err}"
+            );
+        }
+        let saved = create(&pool, &login).await.unwrap();
+        assert_eq!(saved.kind, TokenKind::Login);
         create(&pool, &manual(alice.id, "ci", "hash-ci"))
             .await
             .unwrap();
