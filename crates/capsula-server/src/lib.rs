@@ -54,7 +54,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::VecDeque;
-use std::path::{Component, Path as StdPath, PathBuf};
+use std::path::{Component, Path as StdPath};
+use std::sync::Arc;
 use tracing::{error, info, warn};
 
 // RFC 5987 `attr-char` set: ALPHA / DIGIT plus `!#$&+-.^_`|~`. Everything else
@@ -79,8 +80,22 @@ pub const LOCAL_ORG_ID: uuid::Uuid = uuid::uuid!("00000000-0000-0000-0000-000000
 
 #[derive(Clone)]
 pub struct AppState {
-    pool: PgPool,
-    storage_path: PathBuf,
+    pub pool: PgPool,
+    /// Object storage for files uploaded through API v2; `None` until
+    /// `CAPSULA_STORAGE_URL` is set. API v1 writes to `config.storage_path`.
+    pub storage: Option<Storage>,
+    pub config: Arc<Config>,
+}
+
+impl AppState {
+    #[must_use]
+    pub fn new(pool: PgPool, storage: Option<Storage>, config: Config) -> Self {
+        Self {
+            pool,
+            storage,
+            config: Arc::new(config),
+        }
+    }
 }
 
 pub mod config;
@@ -88,6 +103,9 @@ pub mod db;
 mod models;
 mod query;
 pub mod storage;
+
+use config::Config;
+use storage::Storage;
 
 #[derive(Template, WebTemplate)]
 #[template(path = "index.html")]
@@ -139,8 +157,10 @@ pub fn migrator() -> sqlx::migrate::Migrator {
     sqlx::migrate!("./migrations")
 }
 
-pub fn build_app(pool: PgPool, storage_path: PathBuf, max_body_size: usize) -> Router {
-    let state = AppState { pool, storage_path };
+/// Compose the router. The resource routers of API v2 are nested here once
+/// they exist.
+pub fn build_app(state: AppState) -> Router {
+    let max_body_size = state.config.max_body_size;
 
     Router::new()
         .route("/", get(index))
@@ -984,7 +1004,7 @@ async fn upload_files(
     State(state): State<AppState>,
     mut multipart: Multipart,
 ) -> impl IntoResponse {
-    let storage_path = &state.storage_path;
+    let storage_path = &state.config.storage_path;
     info!("Received file upload request");
 
     if let Err(e) = tokio::fs::create_dir_all(&storage_path).await {
