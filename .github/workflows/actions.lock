@@ -7,9 +7,9 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'codecov/codecov-action@v7.1.1'
         - 'crate-ci/typos@v1.52.2'
-        - 'j178/prek-action@v3.1.1'
+        - 'j178/prek-action@v3.1.2'
         - 'swatinem/rust-cache@v2.9.3'
-        - 'taiki-e/install-action@v2.90.8'
+        - 'taiki-e/install-action@v2.90.11'
     '.github/workflows/docs.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/configure-pages@v6.0.0'
@@ -137,9 +137,9 @@ dependencies:
         commit: 'sha1-1b8faed9a8ff673c8ce0beae243e0b72d0787241'
         owner_id: 1161607
         repo_id: 486109928
-    'j178/prek-action@v3.1.1':
-        ref: 'v3.1.1'
-        commit: 'sha1-7b101f8338a08d2bd6fdb3625e4e7692428763a3'
+    'j178/prek-action@v3.1.2':
+        ref: 'v3.1.2'
+        commit: 'sha1-ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2'
         owner_id: 10510431
         repo_id: 1052387486
     'rust-lang/crates-io-auth-action@v1.0.6':
@@ -152,9 +152,9 @@ dependencies:
         commit: 'sha1-d1527c8f67ef9af357290475d4af4b0fab8f12e0'
         owner_id: 580492
         repo_id: 298565987
-    'taiki-e/install-action@v2.90.8':
-        ref: 'v2.90.8'
-        commit: 'sha1-fe3acb53a98b62c772db35de75ce0e4595e7ca8c'
+    'taiki-e/install-action@v2.90.11':
+        ref: 'v2.90.11'
+        commit: 'sha1-073e1fd0bc889c9aee68dbaaa927cde1b5653a83'
         owner_id: 43724913
         repo_id: 442947557
     'zizmorcore/zizmor-action@v0.8.1':
