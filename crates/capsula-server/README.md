@@ -56,22 +56,41 @@ cargo run -p capsula-server -- \
 
 The server will start on `http://127.0.0.1:8500` by default.
 
-### Using Docker
+### Local development with Docker Compose
+
+`compose.yaml` at the repository root defines the services the server depends on:
+
+- `postgres`: PostgreSQL.
+- `s3`: an S3-compatible object storage ([versitygw](https://github.com/versity/versitygw)) serving a Docker volume. The bucket named by `S3_BUCKET` is created when the service starts. This service is for development and tests only; use a managed S3-compatible service in production.
+- `app`: the server itself, built from `Dockerfile`.
+
+The `just` recipes read their settings from `.env.server`, which is ignored by Git.
+For a new setup, copy the example file and start the services.
 
 ```bash
-# Start PostgreSQL with Docker
-docker run -d \
-  --name capsula-postgres \
-  -e POSTGRES_DB=capsula \
-  -e POSTGRES_PASSWORD=password \
-  -p 5432:5432 \
-  postgres:16
+cp .env.server.example .env.server   # adjust ports and credentials if needed
+just start-deps                      # PostgreSQL + object storage, waits until healthy
+just serve                           # cargo run -p capsula-server with .env.server loaded
+just stop-deps                       # stop every compose service
+```
 
-# Run the server
-cargo run -p capsula-server -- \
-  --host 0.0.0.0 \
-  --port 8500 \
-  --database-url "postgresql://postgres:password@localhost:5432/capsula"
+`just start-deps` requires [`dotenvx`](https://dotenvx.com/) and Docker. The object storage listens on `S3_PORT` (default `7070`) and accepts the credentials from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`; `.env.server.example` points `AWS_ENDPOINT_URL` at it and sets `AWS_ALLOW_HTTP=true`, which is only acceptable locally.
+
+If you already have a PostgreSQL-only `.env.server`, keep its database settings
+and add the S3 settings from `.env.server.example` before running `just start-deps`.
+`just start-db` still works with the PostgreSQL-only settings. When changing
+`S3_PORT` or `S3_BUCKET`, update `AWS_ENDPOINT_URL` or `CAPSULA_STORAGE_URL`,
+respectively, for the server running on the host.
+
+Without `just`, use Docker Compose and load the same database settings when
+starting the server.
+
+```bash
+docker compose --env-file .env.server up postgres s3 --detach --wait
+dotenvx run -f .env.server -- sh -c '
+  exec cargo run -p capsula-server -- \
+    --database-url "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/${POSTGRES_DB}"
+'
 ```
 
 ## Command Line Options
