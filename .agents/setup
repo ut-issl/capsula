@@ -98,7 +98,7 @@ if ! id -nG "$USER" | tr ' ' '\n' | grep -Fxq docker; then
 fi
 step 'Enabling the Docker daemon for Testcontainers' sudo systemctl enable --now docker
 step 'Caching the PostgreSQL test image' \
-    sudo -u "$USER" -g docker docker compose --env-file .env.server \
+    sudo -u "$USER" -g docker docker compose --env-file .env.server.example \
         pull --policy missing postgres
 
 printf 'Orb setup complete.\n'
