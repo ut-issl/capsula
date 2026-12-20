@@ -9,7 +9,7 @@ workflows:
         - 'crate-ci/typos@v1.53.0'
         - 'j178/prek-action@v3.1.2'
         - 'swatinem/rust-cache@v2.9.3'
-        - 'taiki-e/install-action@v2.90.16'
+        - 'taiki-e/install-action@v2.91.1'
     '.github/workflows/docs.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/configure-pages@v6.0.0'
@@ -152,9 +152,9 @@ dependencies:
         commit: 'sha1-d1527c8f67ef9af357290475d4af4b0fab8f12e0'
         owner_id: 580492
         repo_id: 298565987
-    'taiki-e/install-action@v2.90.16':
-        ref: 'v2.90.16'
-        commit: 'sha1-ba5e746c23a7afe3397118297613968c6e2d46e6'
+    'taiki-e/install-action@v2.91.1':
+        ref: 'v2.91.1'
+        commit: 'sha1-062d82859d20a0f57c83c675991076a8024f2d02'
         owner_id: 43724913
         repo_id: 442947557
     'zizmorcore/zizmor-action@v0.9.2':
